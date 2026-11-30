@@ -6,7 +6,7 @@
  * anlık sembol ekleyebilir.
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRightLeft,
   Check,
@@ -22,6 +22,7 @@ import {
   CATEGORY_COLORS,
   DEFAULT_BIST_STOCKS,
   MARKET_CLASS_META,
+  WORKSPACE_RESIZE_LIMITS,
 } from '../constants/market';
 import {
   generateSimulatedBistData,
@@ -29,7 +30,8 @@ import {
   sanitizeBistSymbol,
 } from '../services/marketDataService';
 import { Candle, TimeframeKey, WatchlistCategory, WatchlistEntry } from '../types/chart';
-import { formatAssetPrice, formatVolumeCompact } from '../utils/chartGeometry';
+import { formatAssetPrice } from '../utils/chartGeometry';
+import { SymbolDetailsPanel } from './SymbolDetailsPanel';
 import { SymbolLogo } from './SymbolLogo';
 
 interface WatchlistSidebarProps {
@@ -38,6 +40,14 @@ interface WatchlistSidebarProps {
   readonly activeSymbol: string;
   readonly activeCandles: ReadonlyArray<Candle>;
   readonly addPromptTrigger: number;
+  readonly width: number;
+  readonly detailsHeight: number;
+  readonly detailsCollapsed: boolean;
+  readonly onResizeWidth: (nextWidth: number) => void;
+  readonly onResetWidth: () => void;
+  readonly onResizeDetailsHeight: (nextHeight: number) => void;
+  readonly onResetDetailsHeight: () => void;
+  readonly onToggleDetailsCollapsed: () => void;
   readonly onSelectCategory: (categoryId: string) => void;
   readonly onToggleCollapseCategory: (categoryId: string) => void;
   readonly onCreateCategory: (name: string, color: string) => void;
@@ -59,6 +69,14 @@ export function WatchlistSidebar({
   activeSymbol,
   activeCandles,
   addPromptTrigger,
+  width,
+  detailsHeight,
+  detailsCollapsed,
+  onResizeWidth,
+  onResetWidth,
+  onResizeDetailsHeight,
+  onResetDetailsHeight,
+  onToggleDetailsCollapsed,
   onSelectCategory,
   onToggleCollapseCategory,
   onCreateCategory,
@@ -81,10 +99,101 @@ export function WatchlistSidebar({
   const [renameDraft, setRenameDraft] = useState('');
 
   const [movingKey, setMovingKey] = useState<string | null>(null);
+  const [isResizingWidth, setIsResizingWidth] = useState(false);
+  const [isResizingDetails, setIsResizingDetails] = useState(false);
 
+  const asideRef = useRef<HTMLElement | null>(null);
   const tickerInputRef = useRef<HTMLInputElement | null>(null);
   const categoryInputRef = useRef<HTMLInputElement | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Sol kenardan sürükleyerek İzleme Listesi genişliğini ayarla (TradingView yan panel deneyimi)
+  const handleStartWidthResize = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setIsResizingWidth(true);
+      const startX = e.clientX;
+      const startWidth = width;
+      const prevCursor = document.body.style.cursor;
+      const prevSelect = document.body.style.userSelect;
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      const onMove = (ev: MouseEvent) => {
+        const delta = startX - ev.clientX;
+        const maxViewportAllowed = Math.max(
+          WORKSPACE_RESIZE_LIMITS.WATCHLIST_MIN_WIDTH,
+          window.innerWidth - WORKSPACE_RESIZE_LIMITS.CHART_MIN_CENTER_WIDTH - 48
+        );
+        const maxW = Math.min(WORKSPACE_RESIZE_LIMITS.WATCHLIST_MAX_WIDTH, maxViewportAllowed);
+        const nextW = Math.round(
+          Math.max(WORKSPACE_RESIZE_LIMITS.WATCHLIST_MIN_WIDTH, Math.min(maxW, startWidth + delta))
+        );
+        onResizeWidth(nextW);
+      };
+
+      const onUp = () => {
+        setIsResizingWidth(false);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevSelect;
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    },
+    [onResizeWidth, width]
+  );
+
+  // Liste ile alt enstrüman detay kartı arasındaki yatay ayırıcıyı sürükle
+  const handleStartDetailsResize = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setIsResizingDetails(true);
+      const startY = e.clientY;
+      const startH = detailsCollapsed
+        ? WORKSPACE_RESIZE_LIMITS.WATCHLIST_DETAILS_MIN_HEIGHT
+        : detailsHeight;
+      let expandedDuringDrag = !detailsCollapsed;
+      const prevCursor = document.body.style.cursor;
+      const prevSelect = document.body.style.userSelect;
+      document.body.style.cursor = 'row-resize';
+      document.body.style.userSelect = 'none';
+
+      const onMove = (ev: MouseEvent) => {
+        const delta = startY - ev.clientY;
+        if (!expandedDuringDrag && delta > 14) {
+          expandedDuringDrag = true;
+          onToggleDetailsCollapsed();
+        }
+        if (!expandedDuringDrag) return;
+        const asideH = asideRef.current?.getBoundingClientRect().height ?? 600;
+        const maxH = Math.min(
+          WORKSPACE_RESIZE_LIMITS.WATCHLIST_DETAILS_MAX_HEIGHT,
+          Math.max(WORKSPACE_RESIZE_LIMITS.WATCHLIST_DETAILS_MIN_HEIGHT, Math.floor(asideH * 0.62))
+        );
+        const nextH = Math.round(
+          Math.max(WORKSPACE_RESIZE_LIMITS.WATCHLIST_DETAILS_MIN_HEIGHT, Math.min(maxH, startH + delta))
+        );
+        onResizeDetailsHeight(nextH);
+      };
+
+      const onUp = () => {
+        setIsResizingDetails(false);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevSelect;
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    },
+    [detailsCollapsed, detailsHeight, onResizeDetailsHeight, onToggleDetailsCollapsed]
+  );
 
   useEffect(() => {
     setTargetCategoryId(activeCategoryId);
@@ -149,13 +258,6 @@ export function WatchlistSidebar({
     return map;
   }, [categories, activeSymbol, activeCandles]);
 
-  const activeLatest = activeCandles.length > 0 ? activeCandles[activeCandles.length - 1] : null;
-  const activePrev =
-    activeCandles.length > 1 ? activeCandles[activeCandles.length - 2] : activeLatest;
-  const activeChange = activeLatest && activePrev ? activeLatest.close - activePrev.close : 0;
-  const activeChangePct =
-    activePrev && activePrev.close > 0 ? (activeChange / activePrev.close) * 100 : 0;
-
   const tickerSuggestions = useMemo(() => {
     const q = newTicker.trim().toUpperCase();
     if (!q) return [];
@@ -209,9 +311,28 @@ export function WatchlistSidebar({
 
   return (
     <aside
-      className="w-64 shrink-0 bg-[#1e222d] border-l border-[#2a2e39] flex flex-col min-h-0 select-none z-20"
-      aria-label="Kategorili BIST İzleme Listesi"
+      ref={asideRef}
+      style={{ width: `${width}px` }}
+      className="relative shrink-0 bg-[#1e222d] border-l border-[#2a2e39] flex flex-col min-h-0 select-none z-20"
+      aria-label="Kategorili İzleme Listesi"
     >
+      {/* SOL KENAR YATAY GENİŞLİK BOYUTLANDIRMA TUTAMACI (TradingView Splitter) */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="İzleme listesi genişliğini ayarla"
+        onMouseDown={handleStartWidthResize}
+        onDoubleClick={onResetWidth}
+        title="İzleme listesi genişliğini sürükleyerek ayarla (Çift tık: varsayılana sıfırla)"
+        className="group absolute top-0 bottom-0 -left-1.5 w-3 cursor-col-resize z-30 flex items-stretch justify-center"
+      >
+        <div
+          className={`w-[2px] h-full transition-colors ${
+            isResizingWidth ? 'bg-[#2962ff]' : 'bg-transparent group-hover:bg-[#2962ff]/85'
+          }`}
+        />
+      </div>
+
       {/* Panel Başlığı */}
       <div className="h-9 px-3 border-b border-[#2a2e39] flex items-center justify-between shrink-0">
         <span className="text-xs font-semibold text-[#f0f3fa]">İzleme Listesi</span>
@@ -639,79 +760,17 @@ export function WatchlistSidebar({
         })}
       </div>
 
-      {/* Seçili Enstrüman Özet Kartı (TradingView Alt Bilgi Bölümü) */}
-      {activeLatest && (
-        <div className="border-t border-[#2a2e39] p-3 bg-[#181c27] shrink-0">
-          <div className="flex items-center gap-2.5">
-            <SymbolLogo
-              symbol={activeMeta.symbol}
-              meta={activeMeta}
-              size="lg"
-              ringColor="#181c27"
-            />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="font-mono font-bold text-sm text-[#f0f3fa] truncate">
-                    {activeMeta.symbol}
-                  </span>
-                  <span
-                    className={`px-1 py-0.2 rounded border text-[9px] font-mono shrink-0 ${MARKET_CLASS_META[activeMeta.market].badgeClass}`}
-                  >
-                    {activeMeta.exchange}
-                  </span>
-                </div>
-              </div>
-              <p className="text-[11px] text-[#b2b5be] truncate mt-0.5">
-                {activeMeta.name} · <span className="text-[#787b86]">{activeMeta.sector}</span>
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-baseline gap-2 mt-2 font-mono tabular-nums">
-            <span className="text-lg font-semibold text-[#f0f3fa]">
-              {formatAssetPrice(activeLatest.close, activeMeta.decimals)}
-            </span>
-            <span className="text-[11px] text-[#787b86]">{activeMeta.currency}</span>
-          </div>
-          <div
-            className={`text-xs font-mono tabular-nums font-medium mt-0.5 ${
-              activeChange >= 0 ? 'text-[#26a69a]' : 'text-[#ef5350]'
-            }`}
-          >
-            {activeChange >= 0 ? '+' : ''}
-            {formatAssetPrice(activeChange, activeMeta.decimals)} ({activeChangePct >= 0 ? '+' : ''}
-            {activeChangePct.toFixed(2)}%)
-          </div>
-
-          <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 mt-3 pt-2.5 border-t border-[#2a2e39] text-[11px]">
-            <div>
-              <div className="text-[#787b86]">Yüksek</div>
-              <div className="font-mono tabular-nums text-[#d1d4dc]">
-                {formatAssetPrice(activeLatest.high, activeMeta.decimals)}
-              </div>
-            </div>
-            <div>
-              <div className="text-[#787b86]">Düşük</div>
-              <div className="font-mono tabular-nums text-[#d1d4dc]">
-                {formatAssetPrice(activeLatest.low, activeMeta.decimals)}
-              </div>
-            </div>
-            <div>
-              <div className="text-[#787b86]">Açılış</div>
-              <div className="font-mono tabular-nums text-[#d1d4dc]">
-                {formatAssetPrice(activeLatest.open, activeMeta.decimals)}
-              </div>
-            </div>
-            <div>
-              <div className="text-[#787b86]">Hacim</div>
-              <div className="font-mono tabular-nums text-[#d1d4dc]">
-                {activeLatest.volume > 0 ? formatVolumeCompact(activeLatest.volume) : '—'}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Seçili Enstrüman TradingView Detay Kartı (Canlı Şirket Unvanı, Hacim Çubuğu, Aralıklar & Performans) */}
+      <SymbolDetailsPanel
+        meta={activeMeta}
+        candles={activeCandles}
+        height={detailsHeight}
+        collapsed={detailsCollapsed}
+        isResizing={isResizingDetails}
+        onStartResize={handleStartDetailsResize}
+        onResetHeight={onResetDetailsHeight}
+        onToggleCollapsed={onToggleDetailsCollapsed}
+      />
     </aside>
   );
 }

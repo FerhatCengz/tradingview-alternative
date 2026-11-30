@@ -7,7 +7,7 @@
  * DOM'a bağımlılığı olmadığı için deterministik ve kolayca test edilebilir.
  */
 
-import { CHART_LIMITS, INDICATOR_MAP } from '../constants/market';
+import { CHART_LIMITS, INDICATOR_MAP, WORKSPACE_RESIZE_LIMITS } from '../constants/market';
 import {
   ActiveIndicator,
   Candle,
@@ -21,6 +21,7 @@ import {
   PanelRect,
   PineSubPaneLayout,
   SubPaneLayout,
+  SubPaneLayoutOptions,
   TimeframeKey,
   ViewportState,
 } from '../types/chart';
@@ -29,22 +30,23 @@ import { PineCompiledScript } from '../types/pine';
 /**
  * Ana grafik, yerleşik alt paneller (Hacim, RSI, MACD, vb.) ve overlay=false olan
  * Pine Script alt panellerinin piksel sınırlarını dinamik olarak hesaplar.
- * Mimar Notu: Çok sayıda alt panel açıldığında bile ana mum grafiğinin en az %42
- * yükseklikte kalması garantilenir.
+ * Mimar Notu: TradingView standardında kullanıcı tanımlı alt panel oranlarını,
+ * daraltılmış (26px) şeritleri ve tam ekran büyütülmüş (maximized) panelleri destekler.
  */
 export function computeChartLayout(
   width: number,
   height: number,
   activeIndicators: ReadonlyArray<ActiveIndicator>,
-  pineSubPaneScripts: ReadonlyArray<PineCompiledScript> = []
+  pineSubPaneScripts: ReadonlyArray<PineCompiledScript> = [],
+  options?: SubPaneLayoutOptions
 ): ChartLayout {
-  const safeW = Math.max(width, 320);
-  const safeH = Math.max(height, 260);
+  const safeW = Math.max(width, 200);
+  const safeH = Math.max(height, 180);
   const priceAxisWidth = CHART_LIMITS.PRICE_AXIS_WIDTH;
   const timeAxisHeight = CHART_LIMITS.TIME_AXIS_HEIGHT;
 
-  const plotWidth = Math.max(100, safeW - priceAxisWidth);
-  const totalPlotHeight = Math.max(120, safeH - timeAxisHeight);
+  const plotWidth = Math.max(80, safeW - priceAxisWidth);
+  const totalPlotHeight = Math.max(90, safeH - timeAxisHeight);
 
   const subIndicators = activeIndicators.filter(
     (ind) => INDICATOR_MAP[ind.id]?.placement === 'subpane'
@@ -66,22 +68,152 @@ export function computeChartLayout(
     };
   }
 
-  // Her alt panelin hedef oranı; toplamı en fazla %56 ile sınırlandırılır
-  const rawWeights: number[] = [
-    ...subIndicators.map((ind) =>
-      ind.id === IndicatorId.VOLUME ? CHART_LIMITS.VOLUME_PANE_RATIO : CHART_LIMITS.RSI_PANE_RATIO
-    ),
-    ...activePineSubs.map(() => CHART_LIMITS.RSI_PANE_RATIO),
-  ];
-  const rawTotalRatio = rawWeights.reduce((sum, w) => sum + w, 0);
-  const maxSubRatio = 0.56;
-  const scaleFactor = rawTotalRatio > maxSubRatio ? maxSubRatio / rawTotalRatio : 1;
+  interface SubEntry {
+    readonly key: string;
+    readonly defaultRatio: number;
+    readonly isCollapsed: boolean;
+  }
 
-  const paneHeights = rawWeights.map((w) =>
-    Math.max(58, Math.floor(totalPlotHeight * w * scaleFactor))
+  const entries: SubEntry[] = [
+    ...subIndicators.map((ind) => ({
+      key: ind.id as string,
+      defaultRatio:
+        ind.id === IndicatorId.VOLUME ? CHART_LIMITS.VOLUME_PANE_RATIO : CHART_LIMITS.RSI_PANE_RATIO,
+      isCollapsed: Boolean(options?.collapsedPanes?.has(ind.id)),
+    })),
+    ...activePineSubs.map((script) => {
+      const key = `pine:${script.scriptId}`;
+      return {
+        key,
+        defaultRatio: CHART_LIMITS.RSI_PANE_RATIO,
+        isCollapsed: Boolean(options?.collapsedPanes?.has(key)),
+      };
+    }),
+  ];
+
+  // 1) Tek bir alt panel tam ekran büyütüldüyse (TradingView Maximize Pane)
+  const maxKey = options?.maximizedPaneKey ?? null;
+  if (maxKey && entries.some((e) => e.key === maxKey)) {
+    const subPanes: SubPaneLayout[] = subIndicators.map((ind) => {
+      const isMax = ind.id === maxKey;
+      return {
+        id: ind.id,
+        visible: ind.visible,
+        collapsed: false,
+        rect: isMax
+          ? { x: 0, y: 0, width: plotWidth, height: totalPlotHeight }
+          : { x: 0, y: totalPlotHeight, width: plotWidth, height: 0 },
+      };
+    });
+    const pineSubPanes: PineSubPaneLayout[] = activePineSubs.map((script) => {
+      const isMax = `pine:${script.scriptId}` === maxKey;
+      return {
+        scriptId: script.scriptId,
+        visible: script.visible,
+        collapsed: false,
+        rect: isMax
+          ? { x: 0, y: 0, width: plotWidth, height: totalPlotHeight }
+          : { x: 0, y: totalPlotHeight, width: plotWidth, height: 0 },
+      };
+    });
+
+    return {
+      width: safeW,
+      height: safeH,
+      priceAxisWidth,
+      timeAxisHeight,
+      mainPane: { x: 0, y: 0, width: plotWidth, height: 0 },
+      subPanes,
+      pineSubPanes,
+    };
+  }
+
+  // 2) Ana fiyat grafiği tam ekran büyütüldüyse tüm alt panelleri geçici gizle
+  if (options?.mainPaneMaximized) {
+    return {
+      width: safeW,
+      height: safeH,
+      priceAxisWidth,
+      timeAxisHeight,
+      mainPane: { x: 0, y: 0, width: plotWidth, height: totalPlotHeight },
+      subPanes: subIndicators.map((ind) => ({
+        id: ind.id,
+        visible: ind.visible,
+        collapsed: true,
+        rect: { x: 0, y: totalPlotHeight, width: plotWidth, height: 0 },
+      })),
+      pineSubPanes: activePineSubs.map((script) => ({
+        scriptId: script.scriptId,
+        visible: script.visible,
+        collapsed: true,
+        rect: { x: 0, y: totalPlotHeight, width: plotWidth, height: 0 },
+      })),
+    };
+  }
+
+  // 3) Normal bölünmüş düzen: kullanıcı oranları + daraltılmış şeritler + minimum ana grafik koruması
+  const customRatios = options?.customRatios;
+  const collapsedH = WORKSPACE_RESIZE_LIMITS.SUBPANE_COLLAPSED_HEIGHT;
+  const minExpandedH = WORKSPACE_RESIZE_LIMITS.SUBPANE_MIN_HEIGHT;
+  const minMainH = Math.min(
+    Math.floor(totalPlotHeight * 0.42),
+    Math.max(WORKSPACE_RESIZE_LIMITS.MAIN_PANE_MIN_HEIGHT, Math.floor(totalPlotHeight * 0.14))
   );
-  const totalSubHeight = paneHeights.reduce((sum, h) => sum + h, 0);
-  const mainHeight = Math.max(120, totalPlotHeight - totalSubHeight);
+
+  const hasCustomRatio = entries.some(
+    (e) => !e.isCollapsed && typeof customRatios?.[e.key] === 'number'
+  );
+
+  let rawExpandedRatioSum = 0;
+  const desiredHeights = entries.map((e) => {
+    if (e.isCollapsed) return collapsedH;
+    const custom = customRatios?.[e.key];
+    const ratio =
+      typeof custom === 'number' && Number.isFinite(custom)
+        ? Math.max(
+            WORKSPACE_RESIZE_LIMITS.SUBPANE_MIN_RATIO,
+            Math.min(WORKSPACE_RESIZE_LIMITS.SUBPANE_MAX_RATIO, custom)
+          )
+        : e.defaultRatio;
+    rawExpandedRatioSum += ratio;
+    return ratio;
+  });
+
+  // Kullanıcı elle boyutlandırmadıysa varsayılan çoklu indikatör toplamını %56'da dengeli tut
+  const defaultAutoScale =
+    !hasCustomRatio && rawExpandedRatioSum > 0.56 ? 0.56 / rawExpandedRatioSum : 1;
+
+  const paneHeights = entries.map((e, idx) => {
+    if (e.isCollapsed) return collapsedH;
+    return Math.max(minExpandedH, Math.round(totalPlotHeight * desiredHeights[idx] * defaultAutoScale));
+  });
+
+  // Toplam alt panel yüksekliği ana grafiği ezmesin
+  const maxAllowedSubTotal = Math.max(0, totalPlotHeight - minMainH);
+  const currentTotalSub = paneHeights.reduce((sum, h) => sum + h, 0);
+  if (currentTotalSub > maxAllowedSubTotal) {
+    const collapsedTotal = entries.reduce(
+      (sum, e, idx) => sum + (e.isCollapsed ? paneHeights[idx] : 0),
+      0
+    );
+    const expandedTotal = currentTotalSub - collapsedTotal;
+    const availableForExpanded = Math.max(0, maxAllowedSubTotal - collapsedTotal);
+
+    if (expandedTotal > 0) {
+      const shrinkFactor = availableForExpanded / expandedTotal;
+      for (let i = 0; i < paneHeights.length; i++) {
+        if (!entries[i].isCollapsed) {
+          paneHeights[i] = Math.max(
+            Math.min(minExpandedH, Math.floor(availableForExpanded / Math.max(1, totalSubCount))),
+            Math.floor(paneHeights[i] * shrinkFactor)
+          );
+        }
+      }
+    }
+  }
+
+  const finalSubTotal = paneHeights.reduce((sum, h) => sum + h, 0);
+  const mainHeight = Math.max(0, totalPlotHeight - finalSubTotal);
 
   const mainPane: PanelRect = {
     x: 0,
@@ -96,10 +228,13 @@ export function computeChartLayout(
 
   for (let i = 0; i < subIndicators.length; i++) {
     const isVeryLast = i === totalSubCount - 1;
-    const h = isVeryLast ? Math.max(54, totalPlotHeight - cursorY) : paneHeights[i];
+    const h = isVeryLast
+      ? Math.max(entries[i].isCollapsed ? collapsedH : 32, totalPlotHeight - cursorY)
+      : paneHeights[i];
     subPanes.push({
       id: subIndicators[i].id,
       visible: subIndicators[i].visible,
+      collapsed: entries[i].isCollapsed,
       rect: {
         x: 0,
         y: cursorY,
@@ -113,10 +248,13 @@ export function computeChartLayout(
   for (let j = 0; j < activePineSubs.length; j++) {
     const globalIdx = subIndicators.length + j;
     const isVeryLast = globalIdx === totalSubCount - 1;
-    const h = isVeryLast ? Math.max(54, totalPlotHeight - cursorY) : paneHeights[globalIdx];
+    const h = isVeryLast
+      ? Math.max(entries[globalIdx].isCollapsed ? collapsedH : 32, totalPlotHeight - cursorY)
+      : paneHeights[globalIdx];
     pineSubPanes.push({
       scriptId: activePineSubs[j].scriptId,
       visible: activePineSubs[j].visible,
+      collapsed: entries[globalIdx].isCollapsed,
       rect: {
         x: 0,
         y: cursorY,

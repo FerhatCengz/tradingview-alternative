@@ -26,6 +26,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { WORKSPACE_RESIZE_LIMITS } from '../constants/market';
 import { PINE_SCRIPT_TEMPLATES, PINE_SYNTAX_REFERENCE } from '../constants/pineTemplates';
 import { PineCompiledScript, PineScriptItem, PineTemplateSpec } from '../types/pine';
 
@@ -49,10 +50,9 @@ export interface PineEditorDrawerProps {
   readonly onClose: () => void;
 }
 
-const MIN_DRAWER_HEIGHT = 190;
-const MAX_DRAWER_HEIGHT = 560;
-const EXPANDED_DRAWER_HEIGHT = 440;
-const DEFAULT_DRAWER_HEIGHT = 280;
+const MIN_DRAWER_HEIGHT = WORKSPACE_RESIZE_LIMITS.PINE_DRAWER_MIN_HEIGHT;
+const EXPANDED_DRAWER_HEIGHT = WORKSPACE_RESIZE_LIMITS.PINE_DRAWER_EXPANDED_HEIGHT;
+const DEFAULT_DRAWER_HEIGHT = WORKSPACE_RESIZE_LIMITS.PINE_DRAWER_DEFAULT_HEIGHT;
 
 const PINE_KEYWORDS = new Set([
   'indicator',
@@ -340,7 +340,10 @@ export const PineEditorDrawer: React.FC<PineEditorDrawerProps> = ({
 
       const onMove = (ev: MouseEvent) => {
         const delta = startY - ev.clientY;
-        const next = Math.max(MIN_DRAWER_HEIGHT, Math.min(MAX_DRAWER_HEIGHT, startH + delta));
+        const dynamicMax = Math.max(240, window.innerHeight - 150);
+        const next = Math.round(
+          Math.max(MIN_DRAWER_HEIGHT, Math.min(dynamicMax, startH + delta))
+        );
         onResizeHeight(next);
       };
 

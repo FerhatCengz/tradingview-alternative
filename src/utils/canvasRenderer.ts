@@ -240,10 +240,15 @@ export function renderTradingChart(params: RenderChartParams): void {
   // Yüzde ölçeği aktifken görünür ilk mum baz fiyat olarak alınır (TradingView standardı)
   const percentBasePrice = candles[startIndex]?.close ?? candles[0].close;
 
-  const priceTicks = computeNicePriceTicks(minPrice, maxPrice, layout.mainPane.height);
+  const priceTicks =
+    layout.mainPane.height > 4
+      ? computeNicePriceTicks(minPrice, maxPrice, layout.mainPane.height)
+      : [];
   const timeTicks = computeTimeTickIndices(candles, viewport, layout.mainPane.width);
+  const stepSeconds = TIMEFRAME_SPECS[timeframe].stepSeconds;
 
-  // 1. Ana Grafik Paneli
+  // 1. Ana Grafik Paneli (Bir alt panel tam ekran büyütüldüğünde mainPane.height === 0 olur)
+  if (layout.mainPane.height > 4) {
   ctx.save();
   clipRect(ctx, layout.mainPane);
 
@@ -330,7 +335,6 @@ export function renderTradingChart(params: RenderChartParams): void {
   }
 
   // Pine Script arka plan vurguları (bgcolor), alan dolguları (fill) ve kutular (box) — mumların arkasında
-  const stepSeconds = TIMEFRAME_SPECS[timeframe].stepSeconds;
   const mainValToY = (val: number) =>
     priceToY(val, minPrice, maxPrice, layout.mainPane, viewport.logScale);
   for (const script of visiblePineOverlays) {
@@ -617,10 +621,12 @@ export function renderTradingChart(params: RenderChartParams): void {
   }
 
   ctx.restore();
+  }
 
   // 2. Dinamik Alt Paneller (Hacim, RSI, MACD, StochRSI, OBV, ATR, CCI, MFI, ADX + Pine Alt Panelleri)
   const subPaneScales = new Map<string, SubPaneScale>();
   for (const subPane of layout.subPanes) {
+    if (subPane.rect.height <= 4) continue;
     const scale = drawDynamicSubPane(
       ctx,
       subPane,
@@ -637,6 +643,7 @@ export function renderTradingChart(params: RenderChartParams): void {
   }
 
   for (const pineSub of layout.pineSubPanes) {
+    if (pineSub.rect.height <= 4) continue;
     const script = pineById.get(pineSub.scriptId);
     if (!script) continue;
     const scale = drawPineSubPane(
@@ -2126,8 +2133,8 @@ function drawDynamicSubPane(
   clipRect(ctx, pane);
   drawSubPaneTimeGrid(ctx, pane, candles.length, viewport, timeTicks);
 
-  // Kullanıcı göz ikonuna tıklayıp gizlediyse panel açık kalır ama çizim bastırılır (TradingView davranışı)
-  if (!subPane.visible) {
+  // Panel daraltıldıysa (26px şerit) veya göz ikonuyla gizlendiyse eğri çizimini bastır
+  if (!subPane.visible || subPane.collapsed || pane.height <= 32) {
     ctx.restore();
     return null;
   }
@@ -2655,11 +2662,13 @@ function drawPaneDividers(ctx: CanvasRenderingContext2D, layout: ChartLayout): v
   ctx.lineTo(layout.width, timeY);
 
   for (const subPane of layout.subPanes) {
+    if (subPane.rect.height <= 4 || subPane.rect.y <= 0) continue;
     const py = snapPx(subPane.rect.y);
     ctx.moveTo(0, py);
     ctx.lineTo(layout.width, py);
   }
   for (const pineSub of layout.pineSubPanes) {
+    if (pineSub.rect.height <= 4 || pineSub.rect.y <= 0) continue;
     const py = snapPx(pineSub.rect.y);
     ctx.moveTo(0, py);
     ctx.lineTo(layout.width, py);
@@ -2706,48 +2715,50 @@ function drawRightAxis(
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
 
-  ctx.fillStyle = TV_COLORS.TEXT_SECONDARY;
-  for (const tick of priceTicks) {
-    const y = priceToY(tick, minPrice, maxPrice, layout.mainPane, viewport.logScale);
-    if (y < 10 || y > layout.mainPane.height - 10) continue;
-    ctx.fillText(
-      formatAxisPrice(tick, viewport.percentScale, percentBasePrice, priceDecimals),
-      axisX + 8,
-      y
-    );
-  }
+  if (layout.mainPane.height > 4) {
+    ctx.fillStyle = TV_COLORS.TEXT_SECONDARY;
+    for (const tick of priceTicks) {
+      const y = priceToY(tick, minPrice, maxPrice, layout.mainPane, viewport.logScale);
+      if (y < 10 || y > layout.mainPane.height - 10) continue;
+      ctx.fillText(
+        formatAxisPrice(tick, viewport.percentScale, percentBasePrice, priceDecimals),
+        axisX + 8,
+        y
+      );
+    }
 
-  // Yatay çizgi etiketleri
-  const allDrawings = draftDrawing ? [...drawings, draftDrawing] : drawings;
-  for (const d of allDrawings) {
-    if (d.type !== DrawingToolType.HORIZONTAL) continue;
-    const y = priceToY(d.price, minPrice, maxPrice, layout.mainPane, viewport.logScale);
-    if (y < 0 || y > layout.mainPane.height) continue;
-    drawAxisBadge(
-      ctx,
-      axisX + 1,
-      y,
-      axisW - 2,
-      formatAxisPrice(d.price, viewport.percentScale, percentBasePrice, priceDecimals),
-      d.color,
-      '#ffffff'
-    );
-  }
+    // Yatay çizgi etiketleri
+    const allDrawings = draftDrawing ? [...drawings, draftDrawing] : drawings;
+    for (const d of allDrawings) {
+      if (d.type !== DrawingToolType.HORIZONTAL) continue;
+      const y = priceToY(d.price, minPrice, maxPrice, layout.mainPane, viewport.logScale);
+      if (y < 0 || y > layout.mainPane.height) continue;
+      drawAxisBadge(
+        ctx,
+        axisX + 1,
+        y,
+        axisW - 2,
+        formatAxisPrice(d.price, viewport.percentScale, percentBasePrice, priceDecimals),
+        d.color,
+        '#ffffff'
+      );
+    }
 
-  // Son kapanış fiyat etiketi
-  const lastCandle = candles[candles.length - 1];
-  const lastY = priceToY(lastCandle.close, minPrice, maxPrice, layout.mainPane, viewport.logScale);
-  if (lastY >= 0 && lastY <= layout.mainPane.height) {
-    const bg = lastCandle.close >= lastCandle.open ? TV_COLORS.BULL : TV_COLORS.BEAR;
-    drawAxisBadge(
-      ctx,
-      axisX + 1,
-      lastY,
-      axisW - 2,
-      formatAxisPrice(lastCandle.close, viewport.percentScale, percentBasePrice, priceDecimals),
-      bg,
-      '#ffffff'
-    );
+    // Son kapanış fiyat etiketi
+    const lastCandle = candles[candles.length - 1];
+    const lastY = priceToY(lastCandle.close, minPrice, maxPrice, layout.mainPane, viewport.logScale);
+    if (lastY >= 0 && lastY <= layout.mainPane.height) {
+      const bg = lastCandle.close >= lastCandle.open ? TV_COLORS.BULL : TV_COLORS.BEAR;
+      drawAxisBadge(
+        ctx,
+        axisX + 1,
+        lastY,
+        axisW - 2,
+        formatAxisPrice(lastCandle.close, viewport.percentScale, percentBasePrice, priceDecimals),
+        bg,
+        '#ffffff'
+      );
+    }
   }
 
   // Dinamik alt panel (yerleşik + Pine Script) eksen etiketleri ve son değer rozetleri
@@ -3378,7 +3389,8 @@ function drawPineSubPane(
   }
   ctx.stroke();
 
-  if (subPane.visible) {
+  const isCollapsed = Boolean(subPane.collapsed) || pane.height <= 32;
+  if (subPane.visible && !isCollapsed) {
     drawPineBgColors(ctx, script, startIndex, endIndex, candles.length, viewport, pane);
     drawPineBoxes(ctx, script.boxes, candles, stepSeconds, viewport, pane, valToY);
     drawPineHlines(ctx, script.hlines, pane, valToY);
@@ -3419,6 +3431,10 @@ function drawPineSubPane(
   }
 
   ctx.restore();
+
+  if (isCollapsed || !subPane.visible) {
+    return null;
+  }
 
   // Sağ eksen kademeleri ve son değer rozeti
   const midVal = (minVal + maxVal) / 2;

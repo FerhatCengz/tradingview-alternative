@@ -18,6 +18,9 @@ import {
   Calendar,
   Check,
   ChevronDown,
+  ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Code2,
   Copy,
   Database,
@@ -83,6 +86,7 @@ import {
   TIMEFRAME_SPECS,
   TOOL_LABELS,
   TOOL_SHORTCUT_BADGE,
+  WORKSPACE_RESIZE_LIMITS,
 } from './constants/market';
 import {
   fetchBistMarketData,
@@ -111,6 +115,7 @@ import {
   TimeframeKey,
   ViewportState,
   WatchlistCategory,
+  WorkspaceLayoutDimensions,
 } from './types/chart';
 import {
   getDrawingLabelAnchorScreenPos,
@@ -153,6 +158,7 @@ import {
   loadMultiChartConfig,
   loadPineScripts,
   loadWatchlistCategories,
+  loadWorkspaceLayoutDimensions,
   saveActiveIndicators,
   saveDrawingsForSymbol,
   saveFavoriteIndicators,
@@ -160,6 +166,7 @@ import {
   saveMultiChartConfig,
   savePineScripts,
   saveWatchlistCategories,
+  saveWorkspaceLayoutDimensions,
 } from './utils/storageService';
 
 type InteractionMode =
@@ -461,11 +468,28 @@ export default function App() {
     loadFavoriteIndicators()
   );
 
+  // --- Yeniden Boyutlandırılabilir Çalışma Alanı Boyutları (İzleme Listesi, Detay Kartı, Alt Paneller, Pine Editör) ---
+  const [workspaceLayout, setWorkspaceLayout] = useState<WorkspaceLayoutDimensions>(() =>
+    loadWorkspaceLayoutDimensions()
+  );
+  const [collapsedSubPanes, setCollapsedSubPanes] = useState<ReadonlySet<string>>(
+    () => new Set()
+  );
+  const [maximizedSubPaneKey, setMaximizedSubPaneKey] = useState<string | null>(null);
+  const [mainPaneMaximized, setMainPaneMaximized] = useState<boolean>(false);
+  const [activeSubPaneSplitterIdx, setActiveSubPaneSplitterIdx] = useState<number | null>(null);
+
+  const pineDrawerHeight = workspaceLayout.pineDrawerHeight;
+  const setPineDrawerHeight = useCallback((nextHeight: number) => {
+    setWorkspaceLayout((prev) =>
+      prev.pineDrawerHeight === nextHeight ? prev : { ...prev, pineDrawerHeight: nextHeight }
+    );
+  }, []);
+
   // --- Pine Script v5 Editör & Çalıştırma Motoru Durumu ---
   const initialPineScripts = useMemo(() => loadPineScripts(), []);
   const [pineScripts, setPineScripts] = useState<ReadonlyArray<PineScriptItem>>(initialPineScripts);
   const [pineEditorOpen, setPineEditorOpen] = useState<boolean>(false);
-  const [pineDrawerHeight, setPineDrawerHeight] = useState<number>(280);
   const [activePineScriptId, setActivePineScriptId] = useState<string>(
     () => initialPineScripts[0]?.id ?? 'pine_default_ema_cross'
   );
@@ -659,10 +683,62 @@ export default function App() {
         canvasSize.width,
         canvasSize.height,
         activeIndicators,
-        activePineSubPaneOutputs
+        activePineSubPaneOutputs,
+        {
+          customRatios: workspaceLayout.subPaneRatios,
+          collapsedPanes: collapsedSubPanes,
+          maximizedPaneKey: maximizedSubPaneKey,
+          mainPaneMaximized,
+        }
       ),
-    [activeIndicators, activePineSubPaneOutputs, canvasSize.height, canvasSize.width]
+    [
+      activeIndicators,
+      activePineSubPaneOutputs,
+      canvasSize.height,
+      canvasSize.width,
+      collapsedSubPanes,
+      mainPaneMaximized,
+      maximizedSubPaneKey,
+      workspaceLayout.subPaneRatios,
+    ]
   );
+
+  // Sıralı alt panel listesi (sürüklenebilir yatay ayırıcılar ve TradingView panel araç çubukları için)
+  const orderedSubPaneEntries = useMemo(() => {
+    const items: Array<{
+      readonly key: string;
+      readonly kind: 'indicator' | 'pine';
+      readonly indicatorId?: IndicatorId;
+      readonly scriptId?: string;
+      readonly visible: boolean;
+      readonly collapsed: boolean;
+      readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+    }> = [];
+
+    for (const sp of layout.subPanes) {
+      items.push({
+        key: sp.id,
+        kind: 'indicator',
+        indicatorId: sp.id,
+        visible: sp.visible,
+        collapsed: Boolean(sp.collapsed),
+        rect: sp.rect,
+      });
+    }
+    for (const ps of layout.pineSubPanes) {
+      items.push({
+        key: `pine:${ps.scriptId}`,
+        kind: 'pine',
+        scriptId: ps.scriptId,
+        visible: ps.visible,
+        collapsed: Boolean(ps.collapsed),
+        rect: ps.rect,
+      });
+    }
+    return items;
+  }, [layout.pineSubPanes, layout.subPanes]);
+
+  const hasAnySubPanes = orderedSubPaneEntries.length > 0;
 
   const activeOverlayIndicators = useMemo(
     () => activeIndicators.filter((item) => INDICATOR_MAP[item.id]?.placement === 'overlay'),
@@ -1151,6 +1227,49 @@ export default function App() {
   useEffect(() => {
     saveWatchlistCategories(watchlistCategories);
   }, [watchlistCategories]);
+
+  useEffect(() => {
+    saveWorkspaceLayoutDimensions(workspaceLayout);
+  }, [workspaceLayout]);
+
+  // Tarayıcı penceresi daraldığında İzleme Listesi ve Pine Editör boyutlarını grafik ezilmeyecek şekilde otomatik sınırla
+  useEffect(() => {
+    const handleWindowResize = () => {
+      const maxWatchlist = Math.max(
+        WORKSPACE_RESIZE_LIMITS.WATCHLIST_MIN_WIDTH,
+        Math.min(
+          WORKSPACE_RESIZE_LIMITS.WATCHLIST_MAX_WIDTH,
+          window.innerWidth - WORKSPACE_RESIZE_LIMITS.CHART_MIN_CENTER_WIDTH - 48
+        )
+      );
+      const maxPine = Math.max(
+        WORKSPACE_RESIZE_LIMITS.PINE_DRAWER_MIN_HEIGHT,
+        window.innerHeight - 150
+      );
+      setWorkspaceLayout((prev) => {
+        const clampedW = Math.min(prev.watchlistWidth, maxWatchlist);
+        const clampedPine = Math.min(prev.pineDrawerHeight, maxPine);
+        if (clampedW === prev.watchlistWidth && clampedPine === prev.pineDrawerHeight) return prev;
+        return {
+          ...prev,
+          watchlistWidth: clampedW,
+          pineDrawerHeight: clampedPine,
+        };
+      });
+    };
+    window.addEventListener('resize', handleWindowResize);
+    return () => window.removeEventListener('resize', handleWindowResize);
+  }, []);
+
+  // Aktif alt panel silinirse veya gizlenirse takılı kalmış tam ekran durumunu otomatik temizle
+  useEffect(() => {
+    if (maximizedSubPaneKey && !orderedSubPaneEntries.some((e) => e.key === maximizedSubPaneKey)) {
+      setMaximizedSubPaneKey(null);
+    }
+    if (mainPaneMaximized && !hasAnySubPanes) {
+      setMainPaneMaximized(false);
+    }
+  }, [hasAnySubPanes, mainPaneMaximized, maximizedSubPaneKey, orderedSubPaneEntries]);
 
   // --- 4. Canvas Boyut İzleyici ---
   useEffect(() => {
@@ -1766,6 +1885,188 @@ export default function App() {
       window.addEventListener('mouseup', handleMouseUp);
     },
     []
+  );
+
+  // --- Alt Gösterge Panelleri (RSI, MACD, Hacim, Pine...) Sürükleme, Daraltma, Büyütme & Sıralama ---
+  const handleChangeSubPaneRatios = useCallback(
+    (updater: (prev: Readonly<Record<string, number>>) => Readonly<Record<string, number>>) => {
+      setWorkspaceLayout((prev) => ({
+        ...prev,
+        subPaneRatios: updater(prev.subPaneRatios),
+      }));
+    },
+    []
+  );
+
+  const handleResetSubPaneRatios = useCallback(() => {
+    setWorkspaceLayout((prev) => ({ ...prev, subPaneRatios: {} }));
+    setCollapsedSubPanes(new Set());
+    setMaximizedSubPaneKey(null);
+    setMainPaneMaximized(false);
+    showShortcutToast('Alt panel yükseklikleri varsayılana sıfırlandı');
+  }, [showShortcutToast]);
+
+  const handleToggleCollapseSubPane = useCallback((paneKey: string) => {
+    setMaximizedSubPaneKey((prev) => (prev === paneKey ? null : prev));
+    setMainPaneMaximized(false);
+    setCollapsedSubPanes((prev) => {
+      const next = new Set(prev);
+      if (next.has(paneKey)) {
+        next.delete(paneKey);
+      } else {
+        next.add(paneKey);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleMaximizeSubPane = useCallback((paneKey: string) => {
+    setMainPaneMaximized(false);
+    setMaximizedSubPaneKey((prev) => (prev === paneKey ? null : paneKey));
+    setCollapsedSubPanes((prev) => {
+      if (!prev.has(paneKey)) return prev;
+      const next = new Set(prev);
+      next.delete(paneKey);
+      return next;
+    });
+  }, []);
+
+  const handleMoveSubIndicator = useCallback((id: IndicatorId, direction: 'up' | 'down') => {
+    setActiveIndicators((prev) => {
+      const subIndices: number[] = [];
+      prev.forEach((ind, idx) => {
+        if (INDICATOR_MAP[ind.id]?.placement === 'subpane') {
+          subIndices.push(idx);
+        }
+      });
+      const pos = subIndices.findIndex((i) => prev[i].id === id);
+      if (pos < 0) return prev;
+      const targetPos = direction === 'up' ? pos - 1 : pos + 1;
+      if (targetPos < 0 || targetPos >= subIndices.length) return prev;
+
+      const idxA = subIndices[pos];
+      const idxB = subIndices[targetPos];
+      const next = [...prev];
+      const tmp = next[idxA];
+      next[idxA] = next[idxB];
+      next[idxB] = tmp;
+      return next;
+    });
+  }, []);
+
+  /**
+   * TradingView alt panel yatay ayırıcı sürükleme motoru.
+   * Mimar Notu: İlk alt panelin üst sınırı sürüklendiğinde ana fiyat grafiği ile
+   * doğrudan yükseklik takası yapar (RSI yukarı sürüklenince %84'e kadar büyüyebilir);
+   * iki alt panel arasındaki sınır sürüklendiğinde ise yalnızca komşu iki panel yeniden boyutlanır.
+   */
+  const handleStartSubPaneResize = useCallback(
+    (orderedIdx: number, e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      const totalPlotH = Math.max(90, layout.height - layout.timeAxisHeight);
+      const targetEntry = orderedSubPaneEntries[orderedIdx];
+      if (!targetEntry) return;
+
+      const startY = e.clientY;
+      const startHeights = orderedSubPaneEntries.map((item) => item.rect.height);
+      const startKeys = orderedSubPaneEntries.map((item) => item.key);
+      const startCollapsedFlags = orderedSubPaneEntries.map((item) => item.collapsed);
+      const minSubH = WORKSPACE_RESIZE_LIMITS.SUBPANE_MIN_HEIGHT;
+      const minMainH = Math.min(
+        Math.floor(totalPlotH * 0.42),
+        Math.max(WORKSPACE_RESIZE_LIMITS.MAIN_PANE_MIN_HEIGHT, Math.floor(totalPlotH * 0.14))
+      );
+
+      let expandedTarget = !targetEntry.collapsed;
+      let expandedUpper = orderedIdx > 0 ? !startCollapsedFlags[orderedIdx - 1] : true;
+
+      setActiveSubPaneSplitterIdx(orderedIdx);
+      const prevCursor = document.body.style.cursor;
+      const prevSelect = document.body.style.userSelect;
+      document.body.style.cursor = 'row-resize';
+      document.body.style.userSelect = 'none';
+
+      const onMove = (ev: MouseEvent) => {
+        const deltaY = ev.clientY - startY;
+
+        // Daraltılmış panelin sınırı yukarı çekilirse otomatik genişlet
+        if (!expandedTarget && deltaY < -10) {
+          expandedTarget = true;
+          setCollapsedSubPanes((prev) => {
+            if (!prev.has(targetEntry.key)) return prev;
+            const next = new Set(prev);
+            next.delete(targetEntry.key);
+            return next;
+          });
+        }
+        if (orderedIdx > 0 && !expandedUpper && deltaY > 10) {
+          expandedUpper = true;
+          const upperKey = startKeys[orderedIdx - 1];
+          setCollapsedSubPanes((prev) => {
+            if (!prev.has(upperKey)) return prev;
+            const next = new Set(prev);
+            next.delete(upperKey);
+            return next;
+          });
+        }
+
+        const nextHeights = [...startHeights];
+
+        if (orderedIdx === 0) {
+          if (!expandedTarget) return;
+          const otherSum = startHeights.slice(1).reduce((a, b) => a + b, 0);
+          const maxForFirst = Math.max(minSubH, totalPlotH - minMainH - otherSum);
+          nextHeights[0] = Math.max(minSubH, Math.min(maxForFirst, startHeights[0] - deltaY));
+        } else {
+          if (!expandedTarget && !expandedUpper) return;
+          const upperIdx = orderedIdx - 1;
+          const upperMin = expandedUpper ? minSubH : WORKSPACE_RESIZE_LIMITS.SUBPANE_COLLAPSED_HEIGHT;
+          const lowerMin = expandedTarget ? minSubH : WORKSPACE_RESIZE_LIMITS.SUBPANE_COLLAPSED_HEIGHT;
+          const pairSum = startHeights[upperIdx] + startHeights[orderedIdx];
+          if (pairSum < upperMin + lowerMin) return;
+
+          const nextUpper = Math.max(
+            upperMin,
+            Math.min(pairSum - lowerMin, startHeights[upperIdx] + deltaY)
+          );
+          nextHeights[upperIdx] = nextUpper;
+          nextHeights[orderedIdx] = Math.max(lowerMin, pairSum - nextUpper);
+        }
+
+        setWorkspaceLayout((prev) => {
+          const nextRatios: Record<string, number> = { ...prev.subPaneRatios };
+          for (let i = 0; i < startKeys.length; i++) {
+            const isItemCollapsed =
+              i === orderedIdx
+                ? !expandedTarget
+                : i === orderedIdx - 1
+                  ? !expandedUpper
+                  : startCollapsedFlags[i];
+            if (!isItemCollapsed) {
+              nextRatios[startKeys[i]] = Math.max(
+                WORKSPACE_RESIZE_LIMITS.SUBPANE_MIN_RATIO,
+                Math.min(WORKSPACE_RESIZE_LIMITS.SUBPANE_MAX_RATIO, nextHeights[i] / totalPlotH)
+              );
+            }
+          }
+          return { ...prev, subPaneRatios: nextRatios };
+        });
+      };
+
+      const onUp = () => {
+        setActiveSubPaneSplitterIdx(null);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevSelect;
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    },
+    [layout.height, layout.timeAxisHeight, orderedSubPaneEntries]
   );
 
   const handleToggleCollapseCategory = useCallback((categoryId: string) => {
@@ -3608,14 +3909,23 @@ export default function App() {
         layout.mainPane.width
       );
 
-      const inMain = x >= 0 && x <= layout.mainPane.width && y >= 0 && y <= layout.mainPane.height;
+      const inMain =
+        layout.mainPane.height > 4 &&
+        x >= 0 &&
+        x <= layout.mainPane.width &&
+        y >= 0 &&
+        y <= layout.mainPane.height;
       const hoveredSubPane =
         !inMain && x >= 0 && x <= layout.mainPane.width
-          ? layout.subPanes.find((p) => y >= p.rect.y && y <= p.rect.y + p.rect.height) ?? null
+          ? layout.subPanes.find(
+              (p) => p.rect.height > 4 && y >= p.rect.y && y <= p.rect.y + p.rect.height
+            ) ?? null
           : null;
       const hoveredPineSubPane =
         !inMain && !hoveredSubPane && x >= 0 && x <= layout.mainPane.width
-          ? layout.pineSubPanes.find((p) => y >= p.rect.y && y <= p.rect.y + p.rect.height) ?? null
+          ? layout.pineSubPanes.find(
+              (p) => p.rect.height > 4 && y >= p.rect.y && y <= p.rect.y + p.rect.height
+            ) ?? null
           : null;
 
       const hoveredIdx = Math.round(
@@ -4216,21 +4526,21 @@ export default function App() {
       className="flex flex-col h-screen w-screen bg-[#131722] text-[#d1d4dc] overflow-hidden outline-none"
     >
       {/* ==================== TRADINGVIEW ÜST ARAÇ ÇUBUĞU ==================== */}
-      <header className="h-11 shrink-0 bg-[#1e222d] border-b border-[#2a2e39] px-2.5 flex items-center justify-between gap-2 z-30">
-        {/* Sol Grup: Sembol · Zaman Dilimi · Grafik Stili · Göstergeler · Geri/İleri Al */}
-        <div className="flex items-center gap-1.5 min-w-0">
+      <header className="h-11 shrink-0 bg-[#1e222d] border-b border-[#2a2e39] px-2 flex items-center justify-between gap-1.5 z-30">
+        {/* Sol Grup: Sembol · Zaman Dilimi · Grafik Stili · Göstergeler · Tekrar · Geri/İleri · Kaydet */}
+        <div className="flex items-center gap-1 min-w-0">
           {/* Çoklu Piyasa Sembol Arama & Seçim Kutusu (BIST · Kripto · Forex · Emtia · ABD · Endeks) */}
-          <div className="relative" ref={stockDropdownRef}>
+          <div className="relative shrink-0" ref={stockDropdownRef}>
             <button
               type="button"
               onClick={() => setStockMenuOpen((prev) => !prev)}
-              className="flex items-center gap-2 h-8 px-2.5 rounded bg-[#131722] hover:bg-[#2a2e39] border border-[#2a2e39] text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="flex items-center gap-1.5 h-8 px-2 rounded bg-[#131722] hover:bg-[#2a2e39] border border-[#2a2e39] text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               title="Sembol ara: BIST, Kripto, Forex, Emtia, ABD Hisse, Endeks (Klavyeden doğrudan yazabilirsiniz)"
             >
               <SymbolLogo symbol={stockMeta.symbol} meta={stockMeta} size="sm" ringColor="#131722" />
-              <span className="font-mono font-semibold text-sm tracking-tight">{symbol}</span>
+              <span className="font-mono font-semibold text-xs sm:text-sm tracking-tight">{symbol}</span>
               <span
-                className={`px-1.5 py-0.2 rounded border text-[10px] font-mono hidden sm:inline ${MARKET_CLASS_META[stockMeta.market].badgeClass}`}
+                className={`px-1 py-0.2 rounded border text-[9px] font-mono hidden xl:inline ${MARKET_CLASS_META[stockMeta.market].badgeClass}`}
               >
                 {stockMeta.exchange}
               </span>
@@ -4422,7 +4732,7 @@ export default function App() {
               }`}
             >
               <BarChart2 className="w-3.5 h-3.5 text-[#b2b5be]" />
-              <span className="hidden lg:inline">{CHART_STYLE_LABELS[chartStyle]}</span>
+              <span className="hidden xl:inline">{CHART_STYLE_LABELS[chartStyle]}</span>
               <ChevronDown className="w-3 h-3 text-[#787b86]" />
             </button>
 
@@ -4453,107 +4763,107 @@ export default function App() {
           <div className="h-5 w-px bg-[#2a2e39] shrink-0" />
 
           {/* Teknik Göstergeler (TradingView Katalog Penceresi · /) */}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              setIndicatorsModalOpen(true);
-            }}
-            title="Göstergeler, metrikler ve stratejiler (/)"
-            className={`flex items-center gap-1.5 h-8 px-2.5 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              indicatorsModalOpen
-                ? 'bg-[#2a2e39] text-[#f0f3fa]'
-                : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
-            }`}
-          >
-            <LineChart className="w-3.5 h-3.5 text-[#2962ff]" />
-            <span>Göstergeler</span>
-            <span className="font-mono text-[11px] text-[#787b86]">
-              ({activeIndicatorCount})
-            </span>
-          </button>
-
-          {/* Çubuk Tekrarı (TradingView Bar Replay) */}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              handleToggleReplayMode();
-            }}
-            disabled={candles.length <= REPLAY_MIN_VISIBLE_BARS + 1}
-            title={
-              replayPhase === 'off'
-                ? 'Çubuk Tekrarı (Bar Replay · Geçmiş mumları adım adım oynat)'
-                : 'Çubuk Tekrarından çık ve canlı grafiğe dön'
-            }
-            className={`flex items-center gap-1.5 h-8 px-2.5 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
-              replayPhase !== 'off'
-                ? 'bg-[#2962ff]/20 text-[#2962ff] border border-[#2962ff]/40'
-                : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
-            }`}
-          >
-            <Rewind className="w-3.5 h-3.5" />
-            <span>Tekrar</span>
-          </button>
-
-          <div className="h-5 w-px bg-[#2a2e39] shrink-0 hidden sm:block" />
-
-          {/* Geri Al / İleri Al (Undo / Redo) */}
-          <div className="hidden sm:flex items-center gap-0.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleUndo}
-              disabled={undoStack.length === 0}
-              title="Geri Al (Ctrl+Z)"
-              aria-label="Geri Al"
-              className="w-7 h-7 rounded flex items-center justify-center text-[#d1d4dc] hover:bg-[#2a2e39] disabled:opacity-30 disabled:hover:bg-transparent transition-colors cursor-pointer"
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleRedo}
-              disabled={redoStack.length === 0}
-              title={`İleri Al (${isMacPlatform ? '⌘⇧Z' : 'Ctrl+Y'})`}
-              aria-label="İleri Al"
-              className="w-7 h-7 rounded flex items-center justify-center text-[#d1d4dc] hover:bg-[#2a2e39] disabled:opacity-30 disabled:hover:bg-transparent transition-colors cursor-pointer"
-            >
-              <Redo2 className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="h-5 w-px bg-[#2a2e39] shrink-0" />
-
-          {/* Çizimleri Kaydet & Yedekle (TradingView Bulut/Yerel Kayıt Menüsü) */}
-          <div className="relative flex items-center" ref={saveDropdownRef}>
             <button
               type="button"
               onClick={(e) => {
                 e.currentTarget.blur();
-                handleManualSave();
+                setIndicatorsModalOpen(true);
               }}
-              title={`Çizimleri kaydet (${cmdLabel}S) · Otomatik kayıt aktif`}
-              className="flex items-center gap-1.5 h-7 pl-2 pr-1.5 rounded-l text-xs text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Save className="w-3.5 h-3.5 text-[#26a69a]" />
-              <span className="hidden md:inline">Kaydet</span>
-              {drawings.length > 0 && (
-                <span className="font-mono text-[10px] text-[#787b86]">({drawings.length})</span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setSaveMenuOpen((prev) => !prev)}
-              title="Kayıt ve JSON yedekleme seçenekleri"
-              aria-label="Kayıt seçenekleri"
-              className={`h-7 px-1 rounded-r flex items-center justify-center transition-colors cursor-pointer ${
-                saveMenuOpen
+              title="Göstergeler, metrikler ve stratejiler (/)"
+              className={`flex items-center gap-1.5 h-8 px-2 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                indicatorsModalOpen
                   ? 'bg-[#2a2e39] text-[#f0f3fa]'
-                  : 'text-[#787b86] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                  : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
               }`}
             >
-              <ChevronDown className="w-3 h-3" />
+              <LineChart className="w-3.5 h-3.5 text-[#2962ff]" />
+              <span className="hidden md:inline">Göstergeler</span>
+              <span className="font-mono text-[11px] text-[#787b86]">
+                ({activeIndicatorCount})
+              </span>
             </button>
+
+            {/* Çubuk Tekrarı (TradingView Bar Replay) */}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                handleToggleReplayMode();
+              }}
+              disabled={candles.length <= REPLAY_MIN_VISIBLE_BARS + 1}
+              title={
+                replayPhase === 'off'
+                  ? 'Çubuk Tekrarı (Bar Replay · Geçmiş mumları adım adım oynat)'
+                  : 'Çubuk Tekrarından çık ve canlı grafiğe dön'
+              }
+              className={`flex items-center gap-1.5 h-8 px-2 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
+                replayPhase !== 'off'
+                  ? 'bg-[#2962ff]/20 text-[#2962ff] border border-[#2962ff]/40'
+                  : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+              }`}
+            >
+              <Rewind className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Tekrar</span>
+            </button>
+
+            <div className="h-5 w-px bg-[#2a2e39] shrink-0 hidden lg:block" />
+
+            {/* Geri Al / İleri Al (Undo / Redo) */}
+            <div className="hidden lg:flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={undoStack.length === 0}
+                title="Geri Al (Ctrl+Z)"
+                aria-label="Geri Al"
+                className="w-7 h-7 rounded flex items-center justify-center text-[#d1d4dc] hover:bg-[#2a2e39] disabled:opacity-30 disabled:hover:bg-transparent transition-colors cursor-pointer"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRedo}
+                disabled={redoStack.length === 0}
+                title={`İleri Al (${isMacPlatform ? '⌘⇧Z' : 'Ctrl+Y'})`}
+                aria-label="İleri Al"
+                className="w-7 h-7 rounded flex items-center justify-center text-[#d1d4dc] hover:bg-[#2a2e39] disabled:opacity-30 disabled:hover:bg-transparent transition-colors cursor-pointer"
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="h-5 w-px bg-[#2a2e39] shrink-0 hidden md:block" />
+
+            {/* Çizimleri Kaydet & Yedekle (TradingView Bulut/Yerel Kayıt Menüsü) */}
+            <div className="relative flex items-center shrink-0" ref={saveDropdownRef}>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleManualSave();
+                }}
+                title={`Çizimleri kaydet (${cmdLabel}S) · Otomatik kayıt aktif`}
+                className="flex items-center gap-1 h-7 pl-1.5 pr-1 rounded-l text-xs text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5 text-[#26a69a]" />
+                <span className="hidden xl:inline">Kaydet</span>
+                {drawings.length > 0 && (
+                  <span className="font-mono text-[10px] text-[#787b86]">({drawings.length})</span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSaveMenuOpen((prev) => !prev)}
+                title="Kayıt ve JSON yedekleme seçenekleri"
+                aria-label="Kayıt seçenekleri"
+                className={`h-7 px-1 rounded-r flex items-center justify-center transition-colors cursor-pointer ${
+                  saveMenuOpen
+                    ? 'bg-[#2a2e39] text-[#f0f3fa]'
+                    : 'text-[#787b86] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                }`}
+              >
+                <ChevronDown className="w-3 h-3" />
+              </button>
 
             <input
               ref={backupFileInputRef}
@@ -4616,25 +4926,25 @@ export default function App() {
           </div>
         </div>
 
-        {/* Sağ Grup: Veri Durumu · Yenile · Kısayollar · İzleme Listesi */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Sağ Grup: Veri Durumu · Yenile · Kısayollar · Çoklu Düzen · İzleme Listesi */}
+        <div className="flex items-center gap-1 shrink-0">
           <div
-            className="flex items-center gap-1.5 text-xs whitespace-nowrap"
+            className="flex items-center gap-1 text-xs whitespace-nowrap px-1"
             title={
               dataWarning ??
-              'Yahoo Finance API üzerinden gerçek BIST piyasa verisi görüntüleniyor.'
+              'Yahoo Finance API üzerinden gerçek piyasa verisi görüntüleniyor.'
             }
           >
             {dataSource === DataSourceMode.LIVE ? (
               <>
                 <Activity className="w-3.5 h-3.5 text-[#26a69a] shrink-0" />
-                <span className="font-medium text-[#26a69a]">Canlı Veri</span>
+                <span className="font-medium text-[#26a69a] hidden xl:inline">Canlı Veri</span>
               </>
             ) : (
               <>
                 <Database className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" />
-                <span className="font-medium text-[#f59e0b] hidden md:inline">
-                  Simülasyon Modu
+                <span className="font-medium text-[#f59e0b] hidden xl:inline">
+                  Simülasyon
                 </span>
               </>
             )}
@@ -4644,7 +4954,7 @@ export default function App() {
             type="button"
             onClick={() => setRefreshToken((n) => n + 1)}
             disabled={isLoadingData}
-            className="flex items-center justify-center w-8 h-8 rounded text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors disabled:opacity-50 cursor-pointer"
+            className="flex items-center justify-center w-7 h-7 rounded text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors disabled:opacity-50 cursor-pointer"
             title="Canlı piyasa verisini yeniden dene"
             aria-label="Veriyi yenile"
           >
@@ -4654,12 +4964,12 @@ export default function App() {
           <button
             type="button"
             onClick={() => setShortcutsOpen(true)}
-            className="flex items-center gap-1.5 h-8 px-2 rounded text-xs text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex items-center gap-1 h-7 px-1.5 rounded text-xs text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             title="Klavye Kısayolları (?)"
             aria-label="Klavye Kısayolları"
           >
             <Keyboard className="w-3.5 h-3.5 text-[#787b86]" />
-            <span className="hidden lg:inline">Kısayollar</span>
+            <span className="hidden 2xl:inline">Kısayollar</span>
           </button>
 
           {/* Profesyonel Çoklu Grafik Düzeni Seçici (8 Düzen + 4 BIST Şablonu + 4 Yönlü Senkronizasyon) */}
@@ -4956,8 +5266,8 @@ export default function App() {
               style={{ width: '100%', height: '100%', display: 'block', cursor: cursorStyle }}
             />
 
-            {/* SOL ÜST OHLCV VE İNDİKATÖR BİLGİ BANDI */}
-            {hudCandleData && (
+            {/* SOL ÜST OHLCV VE İNDİKATÖR BİLGİ BANDI (Bir alt panel tam ekran değilse göster) */}
+            {hudCandleData && layout.mainPane.height > 4 && (
               <div className="absolute top-2 left-3 right-24 pointer-events-none select-none flex flex-col gap-0.5 z-10">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                   <div className="flex items-center gap-1.5">
@@ -5119,59 +5429,211 @@ export default function App() {
               </div>
             )}
 
-            {/* ALT PANEL GÖSTERGELERİ ETKİLEŞİMLİ LEJANTLARI (Hacim, RSI, MACD, OBV... · Gizle 👁 · Çıkar ×) */}
-            {hudCandleData &&
-              layout.subPanes.map((pane) => (
-                <div
-                  key={pane.id}
-                  className="absolute left-2 z-10 pointer-events-none select-none max-w-[calc(100%-96px)]"
-                  style={{ top: `${pane.rect.y + 3}px` }}
-                >
-                  <ChartIndicatorLegendRow
-                    indicator={{ id: pane.id, visible: pane.visible }}
-                    candleIndex={hudCandleData.index}
-                    candles={displayCandles}
-                    series={indicatorSeries}
-                    onToggleVisibility={handleToggleIndicatorVisibility}
-                    onRemove={handleRemoveIndicator}
-                  />
-                </div>
-              ))}
-
-            {/* PINE SCRIPT ALT PANELLERİ HIZLI KONTROLLERİ (Düzenle · Gizle · Kaldır) */}
-            {layout.pineSubPanes.map((pane) => (
+            {/* ANA FİYAT GRAFİĞİ BÜYÜT / ALT PANELLERİ GERİ YÜKLE KONTROLÜ */}
+            {hasAnySubPanes && layout.mainPane.height > 4 && (
               <div
-                key={pane.scriptId}
                 onMouseDown={(e) => e.stopPropagation()}
-                style={{ top: `${pane.rect.y + 3}px`, right: `${layout.priceAxisWidth + 8}px` }}
-                className="absolute z-10 flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#1e222d]/90 border border-[#2a2e39] shadow"
+                style={{
+                  top: '6px',
+                  right: `${layout.priceAxisWidth + (visiblePaneCount > 1 ? 34 : 8)}px`,
+                }}
+                className="absolute z-15 flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#1e222d]/85 border border-[#2a2e39]/90 opacity-60 hover:opacity-100 transition-opacity"
               >
                 <button
                   type="button"
-                  onClick={() => handleOpenPineScriptInEditor(pane.scriptId)}
-                  title="Pine Script kodunu düzenle"
-                  className="p-0.5 rounded text-[#787b86] hover:text-[#60a5fa] hover:bg-[#2a2e39] cursor-pointer"
+                  onClick={() => {
+                    setMaximizedSubPaneKey(null);
+                    setMainPaneMaximized((prev) => !prev);
+                  }}
+                  title={
+                    mainPaneMaximized
+                      ? 'Alt gösterge panellerini geri getir'
+                      : 'Ana fiyat grafiğini tam ekran büyüt'
+                  }
+                  aria-label={mainPaneMaximized ? 'Alt panelleri göster' : 'Ana grafiği büyüt'}
+                  className={`p-0.5 rounded transition-colors cursor-pointer ${
+                    mainPaneMaximized
+                      ? 'text-[#60a5fa] bg-[#2962ff]/20'
+                      : 'text-[#787b86] hover:text-[#f0f3fa] hover:bg-[#2a2e39]'
+                  }`}
                 >
-                  <Code2 className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleTogglePineVisibility(pane.scriptId)}
-                  title={pane.visible ? 'Gizle' : 'Göster'}
-                  className="p-0.5 rounded text-[#787b86] hover:text-[#f0f3fa] hover:bg-[#2a2e39] cursor-pointer"
-                >
-                  {pane.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleRemovePineFromChart(pane.scriptId)}
-                  title="Grafikten kaldır"
-                  className="p-0.5 rounded text-[#787b86] hover:text-[#ef5350] hover:bg-[#ef5350]/15 cursor-pointer"
-                >
-                  <X className="w-3 h-3" />
+                  {mainPaneMaximized ? (
+                    <Minimize2 className="w-3 h-3" />
+                  ) : (
+                    <Maximize2 className="w-3 h-3" />
+                  )}
                 </button>
               </div>
-            ))}
+            )}
+
+            {/* ALT PANEL GÖSTERGELERİ ETKİLEŞİMLİ LEJANTLARI (Hacim, RSI, MACD, OBV... · Gizle 👁 · Çıkar ×) */}
+            {hudCandleData &&
+              layout.subPanes.map((pane) =>
+                pane.rect.height > 4 ? (
+                  <div
+                    key={pane.id}
+                    className="absolute left-2 z-10 pointer-events-none select-none max-w-[calc(100%-175px)]"
+                    style={{ top: `${pane.rect.y + 3}px` }}
+                  >
+                    <ChartIndicatorLegendRow
+                      indicator={{ id: pane.id, visible: pane.visible }}
+                      candleIndex={hudCandleData.index}
+                      candles={displayCandles}
+                      series={indicatorSeries}
+                      onToggleVisibility={handleToggleIndicatorVisibility}
+                      onRemove={handleRemoveIndicator}
+                    />
+                  </div>
+                ) : null
+              )}
+
+            {/* TRADINGVIEW SÜRÜKLENEBİLİR ALT PANEL YATAY AYIRICILARI + PANEL ARAÇ ÇUBUKLARI (RSI / MACD / HACİM / PINE) */}
+            {orderedSubPaneEntries.map((entry, orderedIdx) => {
+              if (entry.rect.height <= 4) return null;
+              const isMax = maximizedSubPaneKey === entry.key;
+              const canMoveUp = entry.kind === 'indicator' && orderedIdx > 0;
+              const canMoveDown =
+                entry.kind === 'indicator' && orderedIdx < layout.subPanes.length - 1;
+
+              return (
+                <React.Fragment key={`sub_ctrl_${entry.key}`}>
+                  {/* Sürüklenebilir Yatay Ayırıcı Çizgisi (RSI / Alt Paneli Yukarı-Aşağı Büyüt & Küçült) */}
+                  {!isMax && entry.rect.y > 0 && (
+                    <div
+                      role="separator"
+                      aria-orientation="horizontal"
+                      aria-label="Alt gösterge paneli yüksekliğini ayarla"
+                      onMouseDown={(e) => handleStartSubPaneResize(orderedIdx, e)}
+                      onDoubleClick={handleResetSubPaneRatios}
+                      title="Gösterge panelini yukarı/aşağı sürükleyerek boyutlandır (Çift tık: varsayılana sıfırla)"
+                      style={{ top: `${entry.rect.y}px` }}
+                      className="group/subsplit absolute left-0 right-0 -translate-y-1/2 h-3 cursor-row-resize z-20 flex items-center"
+                    >
+                      <div
+                        className={`w-full h-[2px] transition-colors ${
+                          activeSubPaneSplitterIdx === orderedIdx
+                            ? 'bg-[#2962ff]'
+                            : 'bg-transparent group-hover/subsplit:bg-[#2962ff]/90'
+                        }`}
+                      />
+                    </div>
+                  )}
+
+                  {/* TradingView Sağ Üst Alt Panel Kontrolleri (Yukarı/Aşağı · Daralt · Büyüt · Kapat) */}
+                  <div
+                    onMouseDown={(e) => e.stopPropagation()}
+                    style={{
+                      top: `${entry.rect.y + 3}px`,
+                      right: `${layout.priceAxisWidth + 8}px`,
+                    }}
+                    className="absolute z-15 flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#1e222d]/90 border border-[#2a2e39] shadow-sm opacity-75 hover:opacity-100 transition-opacity"
+                  >
+                    {entry.kind === 'pine' && entry.scriptId && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenPineScriptInEditor(entry.scriptId!)}
+                          title="Pine Script kodunu düzenle"
+                          className="p-0.5 rounded text-[#787b86] hover:text-[#60a5fa] hover:bg-[#2a2e39] cursor-pointer"
+                        >
+                          <Code2 className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleTogglePineVisibility(entry.scriptId!)}
+                          title={entry.visible ? 'Gizle' : 'Göster'}
+                          className="p-0.5 rounded text-[#787b86] hover:text-[#f0f3fa] hover:bg-[#2a2e39] cursor-pointer"
+                        >
+                          {entry.visible ? (
+                            <Eye className="w-3 h-3" />
+                          ) : (
+                            <EyeOff className="w-3 h-3" />
+                          )}
+                        </button>
+                      </>
+                    )}
+
+                    {canMoveUp && entry.indicatorId && !isMax && (
+                      <button
+                        type="button"
+                        onClick={() => handleMoveSubIndicator(entry.indicatorId!, 'up')}
+                        title="Paneli yukarı taşı"
+                        aria-label="Paneli yukarı taşı"
+                        className="p-0.5 rounded text-[#787b86] hover:text-[#f0f3fa] hover:bg-[#2a2e39] cursor-pointer"
+                      >
+                        <ChevronUp className="w-3 h-3" />
+                      </button>
+                    )}
+
+                    {canMoveDown && entry.indicatorId && !isMax && (
+                      <button
+                        type="button"
+                        onClick={() => handleMoveSubIndicator(entry.indicatorId!, 'down')}
+                        title="Paneli aşağı taşı"
+                        aria-label="Paneli aşağı taşı"
+                        className="p-0.5 rounded text-[#787b86] hover:text-[#f0f3fa] hover:bg-[#2a2e39] cursor-pointer"
+                      >
+                        <ChevronDown className="w-3 h-3" />
+                      </button>
+                    )}
+
+                    {!isMax && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleCollapseSubPane(entry.key)}
+                        title={entry.collapsed ? 'Paneli genişlet' : 'Paneli daralt'}
+                        aria-label={entry.collapsed ? 'Paneli genişlet' : 'Paneli daralt'}
+                        className={`p-0.5 rounded transition-colors cursor-pointer ${
+                          entry.collapsed
+                            ? 'text-[#60a5fa] bg-[#2962ff]/20'
+                            : 'text-[#787b86] hover:text-[#f0f3fa] hover:bg-[#2a2e39]'
+                        }`}
+                      >
+                        {entry.collapsed ? (
+                          <ChevronsUpDown className="w-3 h-3" />
+                        ) : (
+                          <ChevronsDownUp className="w-3 h-3" />
+                        )}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggleMaximizeSubPane(entry.key)}
+                      title={isMax ? 'Paneli eski boyutuna döndür' : 'Paneli tam ekran büyüt'}
+                      aria-label={isMax ? 'Paneli geri yükle' : 'Paneli büyüt'}
+                      className={`p-0.5 rounded transition-colors cursor-pointer ${
+                        isMax
+                          ? 'text-[#60a5fa] bg-[#2962ff]/25'
+                          : 'text-[#787b86] hover:text-[#f0f3fa] hover:bg-[#2a2e39]'
+                      }`}
+                    >
+                      {isMax ? (
+                        <Minimize2 className="w-3 h-3" />
+                      ) : (
+                        <Maximize2 className="w-3 h-3" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (entry.kind === 'indicator' && entry.indicatorId) {
+                          handleRemoveIndicator(entry.indicatorId);
+                        } else if (entry.kind === 'pine' && entry.scriptId) {
+                          handleRemovePineFromChart(entry.scriptId);
+                        }
+                      }}
+                      title="Paneli kapat"
+                      aria-label="Paneli kapat"
+                      className="p-0.5 rounded text-[#787b86] hover:text-[#ef5350] hover:bg-[#ef5350]/15 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                </React.Fragment>
+              );
+            })}
 
             {/* SEÇİLİ ÇİZİM YÜZER (FLOATING) ÖZELLEŞTİRME ARAÇ ÇUBUĞU */}
             {selectedDrawing && (
@@ -5656,6 +6118,8 @@ export default function App() {
                       }
                       syncedTimeRange={multiChart.syncTimeRange ? syncedTimeRange : null}
                       replayCutTimestamp={replayCutTs}
+                      subPaneRatios={workspaceLayout.subPaneRatios}
+                      onChangeSubPaneRatios={handleChangeSubPaneRatios}
                       onActivate={handleActivatePane}
                       onChangeSymbol={handleSecondarySymbolChange}
                       onChangeTimeframe={handleSecondaryTimeframeChange}
@@ -5788,9 +6252,9 @@ export default function App() {
           )}
 
           {/* ==================== TRADINGVIEW ALT ARALIK & ÖLÇEK ÇUBUĞU ==================== */}
-          <footer className="h-7 shrink-0 bg-[#1e222d] border-t border-[#2a2e39] px-3 flex items-center justify-between gap-4 text-[11px] select-none z-20">
+          <footer className="h-7 shrink-0 bg-[#1e222d] border-t border-[#2a2e39] px-3 flex items-center justify-between gap-2 text-[11px] select-none z-20">
             {/* Sol: Hızlı Tarih Aralığı Butonları + Tarihe Git (⌥G) + Pine Editör (⌥P) */}
-            <div className="flex items-center gap-1 overflow-x-auto">
+            <div className="flex items-center gap-1 min-w-0 overflow-x-auto">
               {BOTTOM_RANGE_PRESETS.map((preset) => (
                 <button
                   key={preset.label}
@@ -5882,7 +6346,7 @@ export default function App() {
           </footer>
         </div>
 
-        {/* SAĞ DARALTILABİLİR KATEGORİLİ İZLEME LİSTESİ (WATCHLIST) */}
+        {/* SAĞ BOYUTLANDIRILABİLİR KATEGORİLİ İZLEME LİSTESİ (WATCHLIST) */}
         {watchlistOpen && (
           <WatchlistSidebar
             categories={watchlistCategories}
@@ -5890,6 +6354,40 @@ export default function App() {
             activeSymbol={symbol}
             activeCandles={displayCandles}
             addPromptTrigger={watchlistAddTrigger}
+            width={workspaceLayout.watchlistWidth}
+            detailsHeight={workspaceLayout.watchlistDetailsHeight}
+            detailsCollapsed={workspaceLayout.watchlistDetailsCollapsed}
+            onResizeWidth={(nextWidth) =>
+              setWorkspaceLayout((prev) =>
+                prev.watchlistWidth === nextWidth ? prev : { ...prev, watchlistWidth: nextWidth }
+              )
+            }
+            onResetWidth={() =>
+              setWorkspaceLayout((prev) => ({
+                ...prev,
+                watchlistWidth: WORKSPACE_RESIZE_LIMITS.WATCHLIST_DEFAULT_WIDTH,
+              }))
+            }
+            onResizeDetailsHeight={(nextHeight) =>
+              setWorkspaceLayout((prev) =>
+                prev.watchlistDetailsHeight === nextHeight
+                  ? prev
+                  : { ...prev, watchlistDetailsHeight: nextHeight }
+              )
+            }
+            onResetDetailsHeight={() =>
+              setWorkspaceLayout((prev) => ({
+                ...prev,
+                watchlistDetailsHeight: WORKSPACE_RESIZE_LIMITS.WATCHLIST_DETAILS_DEFAULT_HEIGHT,
+                watchlistDetailsCollapsed: false,
+              }))
+            }
+            onToggleDetailsCollapsed={() =>
+              setWorkspaceLayout((prev) => ({
+                ...prev,
+                watchlistDetailsCollapsed: !prev.watchlistDetailsCollapsed,
+              }))
+            }
             onSelectCategory={setActiveCategoryId}
             onToggleCollapseCategory={handleToggleCollapseCategory}
             onCreateCategory={handleCreateCategory}

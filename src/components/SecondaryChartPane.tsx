@@ -25,6 +25,7 @@ import {
   MARKET_CLASS_ORDER,
   TIMEFRAME_ORDER,
   TIMEFRAME_SPECS,
+  WORKSPACE_RESIZE_LIMITS,
 } from '../constants/market';
 import {
   fetchBistMarketData,
@@ -69,6 +70,10 @@ export interface SecondaryChartPaneProps {
   readonly syncedTimestamp: number | null;
   readonly syncedTimeRange: SyncedTimeRange | null;
   readonly replayCutTimestamp: number | null;
+  readonly subPaneRatios?: Readonly<Record<string, number>>;
+  readonly onChangeSubPaneRatios?: (
+    updater: (prev: Readonly<Record<string, number>>) => Readonly<Record<string, number>>
+  ) => void;
   readonly onActivate: (paneIndex: number) => void;
   readonly onChangeSymbol: (paneIndex: number, nextSymbol: string) => void;
   readonly onChangeTimeframe: (paneIndex: number, nextTf: TimeframeKey) => void;
@@ -136,6 +141,8 @@ export function SecondaryChartPane({
   syncedTimestamp,
   syncedTimeRange,
   replayCutTimestamp,
+  subPaneRatios,
+  onChangeSubPaneRatios,
   onActivate,
   onChangeSymbol,
   onChangeTimeframe,
@@ -158,6 +165,7 @@ export function SecondaryChartPane({
   const [cursorStyle, setCursorStyle] = useState<string>('crosshair');
   const [symbolMenuOpen, setSymbolMenuOpen] = useState<boolean>(false);
   const [symbolQuery, setSymbolQuery] = useState<string>('');
+  const [draggingSubIdx, setDraggingSubIdx] = useState<number | null>(null);
   const [marketTab, setMarketTab] = useState<'ALL' | MarketAssetClass>('ALL');
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({
     width: 480,
@@ -239,8 +247,76 @@ export function SecondaryChartPane({
 
   const indicatorSeries = useMemo(() => computeAllIndicators(displayCandles), [displayCandles]);
   const layout = useMemo(
-    () => computeChartLayout(canvasSize.width, canvasSize.height, activeIndicators),
-    [canvasSize.width, canvasSize.height, activeIndicators]
+    () =>
+      computeChartLayout(canvasSize.width, canvasSize.height, activeIndicators, [], {
+        customRatios: subPaneRatios,
+      }),
+    [canvasSize.width, canvasSize.height, activeIndicators, subPaneRatios]
+  );
+
+  // Yardımcı panel içi indikatör alt panel sürükleme (RSI, MACD, Hacim...)
+  const handleStartSecondarySubResize = useCallback(
+    (subIdx: number, e: React.MouseEvent) => {
+      if (!onChangeSubPaneRatios) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const totalPlotH = Math.max(90, layout.height - layout.timeAxisHeight);
+      const targetPane = layout.subPanes[subIdx];
+      if (!targetPane) return;
+
+      const startY = e.clientY;
+      const startHeights = layout.subPanes.map((p) => p.rect.height);
+      const startKeys = layout.subPanes.map((p) => p.id as string);
+      const minSubH = WORKSPACE_RESIZE_LIMITS.SUBPANE_MIN_HEIGHT;
+      const minMainH = Math.max(WORKSPACE_RESIZE_LIMITS.MAIN_PANE_MIN_HEIGHT, totalPlotH * 0.14);
+
+      setDraggingSubIdx(subIdx);
+      const prevCursor = document.body.style.cursor;
+      const prevSelect = document.body.style.userSelect;
+      document.body.style.cursor = 'row-resize';
+      document.body.style.userSelect = 'none';
+
+      const onMove = (ev: MouseEvent) => {
+        const deltaY = ev.clientY - startY;
+        const nextHeights = [...startHeights];
+        if (subIdx === 0) {
+          const otherSum = startHeights.slice(1).reduce((a, b) => a + b, 0);
+          const maxForFirst = Math.max(minSubH, totalPlotH - minMainH - otherSum);
+          nextHeights[0] = Math.max(minSubH, Math.min(maxForFirst, startHeights[0] - deltaY));
+        } else {
+          const pairSum = startHeights[subIdx - 1] + startHeights[subIdx];
+          const nextUpper = Math.max(
+            minSubH,
+            Math.min(pairSum - minSubH, startHeights[subIdx - 1] + deltaY)
+          );
+          nextHeights[subIdx - 1] = nextUpper;
+          nextHeights[subIdx] = Math.max(minSubH, pairSum - nextUpper);
+        }
+
+        onChangeSubPaneRatios((prev) => {
+          const next = { ...prev };
+          for (let i = 0; i < startKeys.length; i++) {
+            next[startKeys[i]] = Math.max(
+              WORKSPACE_RESIZE_LIMITS.SUBPANE_MIN_RATIO,
+              Math.min(WORKSPACE_RESIZE_LIMITS.SUBPANE_MAX_RATIO, nextHeights[i] / totalPlotH)
+            );
+          }
+          return next;
+        });
+      };
+
+      const onUp = () => {
+        setDraggingSubIdx(null);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevSelect;
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    },
+    [layout.height, layout.subPanes, layout.timeAxisHeight, onChangeSubPaneRatios]
   );
 
   // Tarih Aralığı Senkronizasyonu: Başka panelden gelen zaman aralığını bu panele uygula
@@ -976,6 +1052,32 @@ export function SecondaryChartPane({
           <Maximize2 className="w-3 h-3" />
         </button>
       </div>
+
+      {/* YARDIMCI PANEL İÇİ SÜRÜKLENEBİLİR ALT PANEL AYIRICILARI (RSI / MACD / HACİM) */}
+      {onChangeSubPaneRatios &&
+        layout.subPanes.map((pane, idx) =>
+          pane.rect.height > 4 && pane.rect.y > 0 ? (
+            <div
+              key={`sec_split_${pane.id}`}
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Alt gösterge yüksekliğini ayarla"
+              onMouseDown={(e) => handleStartSecondarySubResize(idx, e)}
+              onDoubleClick={() => onChangeSubPaneRatios(() => ({}))}
+              title="Gösterge yüksekliğini sürükleyerek ayarla (Çift tık: sıfırla)"
+              style={{ top: `${pane.rect.y}px` }}
+              className="group/split absolute left-0 right-0 -translate-y-1/2 h-2.5 cursor-row-resize z-20 flex items-center"
+            >
+              <div
+                className={`w-full h-[2px] transition-colors ${
+                  draggingSubIdx === idx
+                    ? 'bg-[#2962ff]'
+                    : 'bg-transparent group-hover/split:bg-[#2962ff]/85'
+                }`}
+              />
+            </div>
+          ) : null
+        )}
 
       {/* İNCE YÜKLEME GÖSTERGESİ */}
       {isLoading && (

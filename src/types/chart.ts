@@ -85,6 +85,42 @@ export interface StockMeta {
   readonly secondaryLogoId?: string;
 }
 
+/** TradingView sağ detay kartı için canlı enstrüman meta ve istatistik verisi */
+export interface SymbolDetailsData {
+  readonly symbol: string;
+  readonly exchange: string;
+  readonly fullName: string | null;
+  readonly sector: string | null;
+  readonly industry: string | null;
+  readonly currency: string | null;
+  readonly updateMode: string | null;
+  readonly close: number | null;
+  readonly open: number | null;
+  readonly high: number | null;
+  readonly low: number | null;
+  readonly change: number | null;
+  readonly changeAbs: number | null;
+  readonly volume: number | null;
+  readonly averageVolume30d: number | null;
+  readonly averageVolume10d: number | null;
+  readonly marketCap: number | null;
+  readonly peRatio: number | null;
+  readonly eps: number | null;
+  readonly beta: number | null;
+  readonly dividendYield: number | null;
+  readonly week52High: number | null;
+  readonly week52Low: number | null;
+  readonly perfW: number | null;
+  readonly perf1M: number | null;
+  readonly perf3M: number | null;
+  readonly perf6M: number | null;
+  readonly perfYtd: number | null;
+  readonly perfY: number | null;
+  readonly recommendAll: number | null;
+  readonly logoId: string | null;
+  readonly secondaryLogoId: string | null;
+}
+
 export interface TimeframeSpec {
   readonly key: TimeframeKey;
   readonly label: string;
@@ -371,13 +407,34 @@ export interface PanelRect {
 export interface SubPaneLayout {
   readonly id: IndicatorId;
   readonly visible: boolean;
+  readonly collapsed?: boolean;
   readonly rect: PanelRect;
 }
 
 export interface PineSubPaneLayout {
   readonly scriptId: string;
   readonly visible: boolean;
+  readonly collapsed?: boolean;
   readonly rect: PanelRect;
+}
+
+export interface SubPaneLayoutOptions {
+  /** Alt panel anahtarına (indikatör ID veya "pine:<id>") göre kullanıcı tanımlı yükseklik oranları */
+  readonly customRatios?: Readonly<Record<string, number>>;
+  /** Daraltılmış (yalnızca başlık şeridi gösteren) alt panel anahtarları */
+  readonly collapsedPanes?: ReadonlySet<string>;
+  /** Tam ekran büyütülmüş tek alt panel anahtarı */
+  readonly maximizedPaneKey?: string | null;
+  /** Ana fiyat grafiğinin tüm alt panelleri gizleyerek tam ekran büyütülmesi */
+  readonly mainPaneMaximized?: boolean;
+}
+
+export interface WorkspaceLayoutDimensions {
+  readonly watchlistWidth: number;
+  readonly watchlistDetailsHeight: number;
+  readonly watchlistDetailsCollapsed: boolean;
+  readonly pineDrawerHeight: number;
+  readonly subPaneRatios: Readonly<Record<string, number>>;
 }
 
 export interface ChartLayout {

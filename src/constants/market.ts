@@ -96,6 +96,7 @@ export const WATCHLIST_STORAGE_KEY = 'bist_tv_watchlist_v1';
 export const WATCHLIST_CATEGORIES_STORAGE_KEY = 'bist_tv_watchlist_categories_v1';
 export const SESSION_STORAGE_KEY = 'bist_tv_session_v1';
 export const MULTICHART_STORAGE_KEY = 'bist_tv_multichart_v1';
+export const WORKSPACE_LAYOUT_STORAGE_KEY = 'bist_tv_workspace_layout_v1';
 
 /** TradingView Koyu Tema renk paleti */
 export const TV_COLORS = {
@@ -156,6 +157,25 @@ export const CHART_LIMITS = {
   AXIS_DRAG_SENSITIVITY: 0.004,
   PROXY_TIMEOUT_MS: 4500,
   MAX_UNDO_HISTORY: 60,
+} as const;
+
+/** TradingView tarzı yeniden boyutlandırılabilir çalışma alanı sınır sabitleri */
+export const WORKSPACE_RESIZE_LIMITS = {
+  WATCHLIST_MIN_WIDTH: 216,
+  WATCHLIST_MAX_WIDTH: 520,
+  WATCHLIST_DEFAULT_WIDTH: 280,
+  WATCHLIST_DETAILS_MIN_HEIGHT: 120,
+  WATCHLIST_DETAILS_MAX_HEIGHT: 540,
+  WATCHLIST_DETAILS_DEFAULT_HEIGHT: 252,
+  PINE_DRAWER_MIN_HEIGHT: 150,
+  PINE_DRAWER_DEFAULT_HEIGHT: 280,
+  PINE_DRAWER_EXPANDED_HEIGHT: 440,
+  CHART_MIN_CENTER_WIDTH: 320,
+  SUBPANE_COLLAPSED_HEIGHT: 26,
+  SUBPANE_MIN_HEIGHT: 48,
+  MAIN_PANE_MIN_HEIGHT: 72,
+  SUBPANE_MIN_RATIO: 0.06,
+  SUBPANE_MAX_RATIO: 0.84,
 } as const;
 
 export const INDICATOR_PERIODS = {

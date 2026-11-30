@@ -22,6 +22,8 @@ import {
   STORAGE_PREFIX,
   WATCHLIST_CATEGORIES_STORAGE_KEY,
   WATCHLIST_STORAGE_KEY,
+  WORKSPACE_LAYOUT_STORAGE_KEY,
+  WORKSPACE_RESIZE_LIMITS,
 } from '../constants/market';
 import {
   ActiveIndicator,
@@ -36,6 +38,7 @@ import {
   TimeframeKey,
   WatchlistCategory,
   WorkspaceBackupPayload,
+  WorkspaceLayoutDimensions,
 } from '../types/chart';
 
 import { PINE_SCRIPT_TEMPLATES } from '../constants/pineTemplates';
@@ -593,4 +596,86 @@ export function savePineScripts(scripts: ReadonlyArray<PineScriptItem>): void {
     console.warn(`[UYARI] Pine Script komut dosyaları kaydedilemedi: ${msg}`);
   }
 }
+
+function clampNumeric(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, value));
+}
+
+/**
+ * Kullanıcının sürükleyerek özelleştirdiği tüm panel boyutlarını güvenli sınırlar
+ * içinde yerel depolamadan yükler.
+ */
+export function loadWorkspaceLayoutDimensions(): WorkspaceLayoutDimensions {
+  const defaults: WorkspaceLayoutDimensions = {
+    watchlistWidth: WORKSPACE_RESIZE_LIMITS.WATCHLIST_DEFAULT_WIDTH,
+    watchlistDetailsHeight: WORKSPACE_RESIZE_LIMITS.WATCHLIST_DETAILS_DEFAULT_HEIGHT,
+    watchlistDetailsCollapsed: false,
+    pineDrawerHeight: WORKSPACE_RESIZE_LIMITS.PINE_DRAWER_DEFAULT_HEIGHT,
+    subPaneRatios: {},
+  };
+
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_LAYOUT_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return defaults;
+    const rec = parsed as Record<string, unknown>;
+
+    const cleanRatios: Record<string, number> = {};
+    if (rec.subPaneRatios && typeof rec.subPaneRatios === 'object') {
+      for (const [k, v] of Object.entries(rec.subPaneRatios as Record<string, unknown>)) {
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          cleanRatios[k] = Math.max(
+            WORKSPACE_RESIZE_LIMITS.SUBPANE_MIN_RATIO,
+            Math.min(WORKSPACE_RESIZE_LIMITS.SUBPANE_MAX_RATIO, v)
+          );
+        }
+      }
+    }
+
+    return {
+      watchlistWidth: Math.round(
+        clampNumeric(
+          rec.watchlistWidth,
+          WORKSPACE_RESIZE_LIMITS.WATCHLIST_MIN_WIDTH,
+          WORKSPACE_RESIZE_LIMITS.WATCHLIST_MAX_WIDTH,
+          defaults.watchlistWidth
+        )
+      ),
+      watchlistDetailsHeight: Math.round(
+        clampNumeric(
+          rec.watchlistDetailsHeight,
+          WORKSPACE_RESIZE_LIMITS.WATCHLIST_DETAILS_MIN_HEIGHT,
+          WORKSPACE_RESIZE_LIMITS.WATCHLIST_DETAILS_MAX_HEIGHT,
+          defaults.watchlistDetailsHeight
+        )
+      ),
+      watchlistDetailsCollapsed: Boolean(rec.watchlistDetailsCollapsed),
+      pineDrawerHeight: Math.round(
+        clampNumeric(
+          rec.pineDrawerHeight,
+          WORKSPACE_RESIZE_LIMITS.PINE_DRAWER_MIN_HEIGHT,
+          680,
+          defaults.pineDrawerHeight
+        )
+      ),
+      subPaneRatios: cleanRatios,
+    };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : 'Bilinmeyen hata';
+    console.warn(`[UYARI] Çalışma alanı panel boyutları okunamadı, varsayılana dönülüyor: ${msg}`);
+    return defaults;
+  }
+}
+
+export function saveWorkspaceLayoutDimensions(dims: WorkspaceLayoutDimensions): void {
+  try {
+    window.localStorage.setItem(WORKSPACE_LAYOUT_STORAGE_KEY, JSON.stringify(dims));
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : 'Bilinmeyen hata';
+    console.warn(`[UYARI] Çalışma alanı panel boyutları kaydedilemedi: ${msg}`);
+  }
+}
+
 
