@@ -1,0 +1,6 @@
+{
+  "name": "BIST Teknik Analiz Terminali",
+  "description": "Borsa İstanbul hisseleri için HTML5 Canvas tabanlı, çizim araçları ve teknik göstergeler içeren profesyonel grafik ve teknik analiz uygulaması.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

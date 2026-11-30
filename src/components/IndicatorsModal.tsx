@@ -1,0 +1,442 @@
+/**
+ * [MODÜL: TRADINGVIEW GÖSTERGELER, METRİKLER VE STRATEJİLER PENCERESİ]
+ * Amaç: TradingView'ın arama, kategori filtreleme, favori yıldızlama ve tek tıkla
+ * ekleme/çıkarma özellikli profesyonel indikatör kataloğunu sunar.
+ */
+
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  BarChart3,
+  Check,
+  Eye,
+  EyeOff,
+  Layers,
+  Plus,
+  Search,
+  Sparkles,
+  Star,
+  Trash2,
+  TrendingUp,
+  X,
+} from 'lucide-react';
+import { INDICATOR_CATALOG, INDICATOR_CATEGORY_LABELS } from '../constants/market';
+import {
+  ActiveIndicator,
+  IndicatorCategory,
+  IndicatorDefinition,
+  IndicatorId,
+  IndicatorPlacement,
+} from '../types/chart';
+
+type SidebarSection = 'favorites' | 'all' | 'active' | IndicatorCategory;
+type PlacementFilter = 'all' | IndicatorPlacement;
+
+interface IndicatorsModalProps {
+  readonly open: boolean;
+  readonly activeIndicators: ReadonlyArray<ActiveIndicator>;
+  readonly favoriteIndicators: ReadonlyArray<IndicatorId>;
+  readonly onClose: () => void;
+  readonly onToggleIndicator: (id: IndicatorId) => void;
+  readonly onToggleVisibility: (id: IndicatorId) => void;
+  readonly onRemoveIndicator: (id: IndicatorId) => void;
+  readonly onClearAllIndicators: () => void;
+  readonly onToggleFavorite: (id: IndicatorId) => void;
+}
+
+export function IndicatorsModal({
+  open,
+  activeIndicators,
+  favoriteIndicators,
+  onClose,
+  onToggleIndicator,
+  onToggleVisibility,
+  onRemoveIndicator,
+  onClearAllIndicators,
+  onToggleFavorite,
+}: IndicatorsModalProps) {
+  const [section, setSection] = useState<SidebarSection>('all');
+  const [placementFilter, setPlacementFilter] = useState<PlacementFilter>('all');
+  const [query, setQuery] = useState('');
+  const searchRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setQuery('');
+      window.setTimeout(() => searchRef.current?.focus(), 20);
+    }
+  }, [open]);
+
+  const activeMap = useMemo(() => {
+    const map = new Map<IndicatorId, ActiveIndicator>();
+    for (const ind of activeIndicators) {
+      map.set(ind.id, ind);
+    }
+    return map;
+  }, [activeIndicators]);
+
+  const favoriteSet = useMemo(() => new Set<IndicatorId>(favoriteIndicators), [favoriteIndicators]);
+
+  const filteredItems: ReadonlyArray<IndicatorDefinition> = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return INDICATOR_CATALOG.filter((item) => {
+      if (placementFilter !== 'all' && item.placement !== placementFilter) {
+        return false;
+      }
+
+      if (!q) {
+        if (section === 'favorites' && !favoriteSet.has(item.id)) return false;
+        if (section === 'active' && !activeMap.has(item.id)) return false;
+        if (
+          section !== 'all' &&
+          section !== 'favorites' &&
+          section !== 'active' &&
+          item.category !== section
+        ) {
+          return false;
+        }
+        return true;
+      }
+
+      // Arama yapılırken tüm katalog içinde ara (TradingView davranışı)
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.shortName.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q) ||
+        item.keywords.some((kw) => kw.toLowerCase().includes(q))
+      );
+    });
+  }, [activeMap, favoriteSet, placementFilter, query, section]);
+
+  if (!open) return null;
+
+  const sidebarItems: ReadonlyArray<{
+    readonly id: SidebarSection;
+    readonly label: string;
+    readonly count?: number;
+    readonly icon: React.ReactNode;
+  }> = [
+    {
+      id: 'favorites',
+      label: 'Favoriler',
+      count: favoriteIndicators.length,
+      icon: <Star className="w-3.5 h-3.5" />,
+    },
+    {
+      id: 'active',
+      label: 'Grafiktekiler',
+      count: activeIndicators.length,
+      icon: <Layers className="w-3.5 h-3.5" />,
+    },
+    {
+      id: 'all',
+      label: 'Tüm Teknikler',
+      count: INDICATOR_CATALOG.length,
+      icon: <Activity className="w-3.5 h-3.5" />,
+    },
+    {
+      id: IndicatorCategory.MOVING_AVERAGE,
+      label: INDICATOR_CATEGORY_LABELS[IndicatorCategory.MOVING_AVERAGE],
+      icon: <TrendingUp className="w-3.5 h-3.5" />,
+    },
+    {
+      id: IndicatorCategory.OSCILLATOR,
+      label: INDICATOR_CATEGORY_LABELS[IndicatorCategory.OSCILLATOR],
+      icon: <Activity className="w-3.5 h-3.5" />,
+    },
+    {
+      id: IndicatorCategory.VOLUME,
+      label: INDICATOR_CATEGORY_LABELS[IndicatorCategory.VOLUME],
+      icon: <BarChart3 className="w-3.5 h-3.5" />,
+    },
+    {
+      id: IndicatorCategory.VOLATILITY,
+      label: INDICATOR_CATEGORY_LABELS[IndicatorCategory.VOLATILITY],
+      icon: <Layers className="w-3.5 h-3.5" />,
+    },
+    {
+      id: IndicatorCategory.PRICE_ACTION,
+      label: INDICATOR_CATEGORY_LABELS[IndicatorCategory.PRICE_ACTION],
+      icon: <Sparkles className="w-3.5 h-3.5" />,
+    },
+  ];
+
+  return (
+    <div
+      className="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-50"
+      onMouseDown={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Göstergeler, metrikler ve stratejiler"
+    >
+      <div
+        className="w-full max-w-3xl h-[560px] max-h-[84vh] bg-[#1e222d] border border-[#2a2e39] rounded-lg shadow-2xl flex flex-col overflow-hidden"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        {/* Başlık */}
+        <div className="px-5 py-3.5 border-b border-[#2a2e39] flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-base font-semibold text-[#f0f3fa]">
+              Göstergeler, metrikler ve stratejiler
+            </h2>
+            <span className="font-mono text-[11px] text-[#787b86]">
+              ({activeIndicators.length} aktif)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Kapat"
+            className="w-7 h-7 rounded flex items-center justify-center text-[#787b86] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Arama Satırı */}
+        <div className="px-5 py-2.5 border-b border-[#2a2e39] bg-[#181c27] flex items-center gap-2.5 shrink-0">
+          <Search className="w-4 h-4 text-[#787b86] shrink-0" />
+          <input
+            ref={searchRef}
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') onClose();
+            }}
+            placeholder="Gösterge ara (Supertrend, MACD, OBV, FVG, Ichimoku, Bollinger, Hacim...)"
+            className="flex-1 bg-transparent text-sm text-[#f0f3fa] placeholder-[#787b86] outline-none"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className="text-[#787b86] hover:text-[#f0f3fa] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Gövde: Sol Kategori Menüsü + Sağ Gösterge Listesi */}
+        <div className="flex flex-1 min-h-0">
+          {/* Sol Kategori Kenar Çubuğu */}
+          <nav
+            className="w-52 shrink-0 border-r border-[#2a2e39] p-2.5 flex flex-col justify-between overflow-y-auto bg-[#181c27]/60"
+            aria-label="Gösterge kategorileri"
+          >
+            <div className="space-y-0.5">
+              {sidebarItems.map((item) => {
+                const isSelected = section === item.id && !query;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setSection(item.id);
+                      setQuery('');
+                    }}
+                    className={`w-full px-2.5 py-2 rounded text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#2a2e39] text-[#f0f3fa] font-medium'
+                        : 'text-[#b2b5be] hover:bg-[#2a2e39]/60 hover:text-[#f0f3fa]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className={isSelected ? 'text-[#2962ff]' : 'text-[#787b86]'}>
+                        {item.icon}
+                      </span>
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {item.count !== undefined && (
+                      <span className="font-mono text-[10px] text-[#787b86] shrink-0">
+                        {item.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeIndicators.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearAllIndicators}
+                className="mt-3 w-full px-2.5 py-1.5 rounded text-xs text-[#ef5350] hover:bg-[#ef5350]/15 flex items-center justify-center gap-1.5 transition-colors cursor-pointer border border-[#ef5350]/25"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Tümünü Kaldır</span>
+              </button>
+            )}
+          </nav>
+
+          {/* Sağ Liste Alanı */}
+          <div className="flex-1 flex flex-col min-w-0 min-h-0">
+            {/* Yerleşim Filtreleri + Sütun Başlığı */}
+            <div className="px-4 py-2.5 border-b border-[#2a2e39] flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: 'Tümü' },
+                    { id: 'overlay', label: 'Üst Katman' },
+                    { id: 'subpane', label: 'Alt Panel' },
+                  ] as const
+                ).map((tab) => {
+                  const active = placementFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setPlacementFilter(tab.id)}
+                      className={`px-2.5 py-1 rounded text-xs transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#f0f3fa] text-[#131722] font-semibold'
+                          : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="text-[11px] text-[#787b86] font-mono">
+                {filteredItems.length} gösterge
+              </span>
+            </div>
+
+            {/* Gösterge Satırları */}
+            <div className="flex-1 overflow-y-auto divide-y divide-[#2a2e39]/40">
+              {filteredItems.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-xs text-[#787b86] gap-1.5 p-6">
+                  <span>Aramanızla eşleşen gösterge bulunamadı.</span>
+                </div>
+              ) : (
+                filteredItems.map((def) => {
+                  const activeEntry = activeMap.get(def.id);
+                  const isActive = Boolean(activeEntry);
+                  const isFavorite = favoriteSet.has(def.id);
+
+                  return (
+                    <div
+                      key={def.id}
+                      onClick={() => onToggleIndicator(def.id)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onToggleIndicator(def.id);
+                        }
+                      }}
+                      className={`group px-4 py-2.5 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                        isActive ? 'bg-[#2962ff]/10 hover:bg-[#2962ff]/15' : 'hover:bg-[#2a2e39]/70'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                        {/* Favori Yıldızı */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleFavorite(def.id);
+                          }}
+                          title={isFavorite ? 'Favorilerden çıkar' : 'Favorilere ekle'}
+                          className={`mt-0.5 p-0.5 rounded transition-colors cursor-pointer shrink-0 ${
+                            isFavorite
+                              ? 'text-[#f59e0b]'
+                              : 'text-[#434651] group-hover:text-[#787b86] hover:text-[#f59e0b]'
+                          }`}
+                        >
+                          <Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-[#f59e0b]' : ''}`} />
+                        </button>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: def.color }}
+                            />
+                            <span className="text-xs font-medium text-[#f0f3fa] truncate">
+                              {def.name}
+                            </span>
+                            <span className="font-mono text-[10px] text-[#787b86] shrink-0">
+                              {def.paramsLabel}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#787b86] truncate mt-0.5">
+                            {def.description}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Sağ Kontroller: Tür Etiketi + Gizle + Ekle/Çıkar */}
+                      <div
+                        className="flex items-center gap-1.5 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <span className="hidden sm:inline text-[10px] text-[#787b86] px-1.5 py-0.5 rounded bg-[#131722] border border-[#2a2e39]">
+                          {def.placement === 'overlay' ? 'Üst Katman' : 'Alt Panel'}
+                        </span>
+
+                        {isActive && activeEntry && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleVisibility(def.id)}
+                            title={activeEntry.visible ? 'Grafikte gizle' : 'Grafikte göster'}
+                            className="w-7 h-7 rounded flex items-center justify-center text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
+                          >
+                            {activeEntry.visible ? (
+                              <Eye className="w-3.5 h-3.5" />
+                            ) : (
+                              <EyeOff className="w-3.5 h-3.5 text-[#f59e0b]" />
+                            )}
+                          </button>
+                        )}
+
+                        {isActive ? (
+                          <button
+                            type="button"
+                            onClick={() => onRemoveIndicator(def.id)}
+                            title="Grafikten kaldır"
+                            className="h-7 px-2.5 rounded text-xs font-medium flex items-center gap-1 bg-[#ef5350]/15 text-[#ef5350] hover:bg-[#ef5350] hover:text-white transition-colors cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>Çıkar</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onToggleIndicator(def.id)}
+                            title="Grafiğe ekle"
+                            className="h-7 px-2.5 rounded text-xs font-medium flex items-center gap-1 bg-[#2962ff]/15 text-[#2962ff] hover:bg-[#2962ff] hover:text-white transition-colors cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Ekle</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Alt Bilgi */}
+            <div className="px-4 py-2 border-t border-[#2a2e39] bg-[#131722] flex items-center justify-between text-[11px] text-[#787b86] shrink-0">
+              <span>
+                İpucu: Grafik üzerindeki her göstergenin yanındaki{' '}
+                <strong className="text-[#d1d4dc]">👁</strong> ve{' '}
+                <strong className="text-[#d1d4dc]">×</strong> butonlarıyla anında gizleyip
+                çıkarabilirsiniz.
+              </span>
+              <span className="font-mono hidden sm:inline flex items-center gap-1 text-[#26a69a]">
+                <Check className="w-3 h-3 inline mr-1" />
+                Otomatik Kayıt
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,6136 @@
+/**
+ * [MODÜL: BIST TEKNİK ANALİZ TERMİNALİ - ANA UYGULAMA]
+ * Amaç: TradingView arayüzü, çizim deneyimi, klavye kısayolları, bağlam menüsü,
+ * geri/ileri alma geçmişi, logaritmik/yüzde ölçek ve BIST izleme listesiyle
+ * eksiksiz HTML5 Canvas teknik analiz terminali.
+ * Mimar Notu: 60fps etkileşim akıcılığı için sürükleme durumları ref üzerinde
+ * tutulur; çizim mutasyonları değişmez (immutable) olarak geçmiş yığınına yazılır.
+ */
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  AlignJustify,
+  ArrowDownRight,
+  ArrowUpRight,
+  BarChart2,
+  Brush,
+  Calendar,
+  Check,
+  ChevronDown,
+  Code2,
+  Copy,
+  Database,
+  Download,
+  Eye,
+  EyeOff,
+  Infinity as InfinityIcon,
+  Keyboard,
+  LineChart,
+  Lock,
+  Magnet,
+  Maximize2,
+  Minimize2,
+  Minus,
+  MousePointer2,
+  MoveUpRight,
+  PanelRight,
+  Redo2,
+  RefreshCw,
+  Rewind,
+  Ruler,
+  Save,
+  Search,
+  Settings2,
+  Square,
+  Trash2,
+  TrendingUp,
+  Type,
+  Undo2,
+  Unlock,
+  Upload,
+  X,
+} from 'lucide-react';
+import { DrawingTextModal } from './components/DrawingTextModal';
+import { GoToDateModal } from './components/GoToDateModal';
+import { IndicatorsModal } from './components/IndicatorsModal';
+import { LayoutSelectorMenu } from './components/LayoutSelectorMenu';
+import { PineEditorDrawer } from './components/PineEditorDrawer';
+import { PineTableOverlay } from './components/PineTableOverlay';
+import { ReplayControlBar, ReplayPhase } from './components/ReplayControlBar';
+import { SecondaryChartPane } from './components/SecondaryChartPane';
+import { ShortcutsModal } from './components/ShortcutsModal';
+import { WatchlistSidebar } from './components/WatchlistSidebar';
+import {
+  BOTTOM_RANGE_PRESETS,
+  CHART_LAYOUT_PRESETS,
+  CHART_LIMITS,
+  CHART_STYLE_LABELS,
+  DEFAULT_BIST_STOCKS,
+  DEFAULT_TOOL_COLOR,
+  DRAWING_COLORS,
+  INDICATOR_MAP,
+  MULTICHART_SPLIT_LIMITS,
+  MultiChartTemplateId,
+  RangePreset,
+  REPLAY_MIN_VISIBLE_BARS,
+  REPLAY_SPEED_OPTIONS,
+  STROKE_WIDTHS,
+  TIMEFRAME_ORDER,
+  TIMEFRAME_SPECS,
+  TOOL_LABELS,
+  TOOL_SHORTCUT_BADGE,
+} from './constants/market';
+import {
+  fetchBistMarketData,
+  resolveStockMeta,
+  sanitizeBistSymbol,
+} from './services/marketDataService';
+import {
+  ActiveIndicator,
+  Candle,
+  ChartLayoutPreset,
+  ChartPoint,
+  ChartStyle,
+  CrosshairState,
+  DataSourceMode,
+  DrawingLabel,
+  DrawingObject,
+  DrawingToolType,
+  IndicatorId,
+  IndicatorSeries,
+  LineStyle,
+  MagnetSnapResult,
+  MeasureOverlay,
+  MultiChartConfig,
+  SyncedTimeRange,
+  TimeframeKey,
+  ViewportState,
+  WatchlistCategory,
+} from './types/chart';
+import {
+  getDrawingLabelAnchorScreenPos,
+  hitTestPineLabelTooltip,
+  renderTradingChart,
+} from './utils/canvasRenderer';
+import {
+  applyShiftAngleLock,
+  clampRightOffset,
+  computeChartLayout,
+  computeVisiblePriceRange,
+  drawingNeedsTimestampMigration,
+  formatCandleTimestamp,
+  formatTryPrice,
+  formatVolumeCompact,
+  hitTestDrawings,
+  indexToTimestamp,
+  indexToX,
+  priceToY,
+  projectDrawingToCandles,
+  resolveChartPointWithMagnet,
+  stampDrawingTimestamps,
+  timestampToIndex,
+  translateDrawing,
+  updateDrawingHandle,
+  xToIndex,
+  yToPrice,
+} from './utils/chartGeometry';
+import { PineExecutionContext, PineScriptItem, PineTemplateSpec } from './types/pine';
+import { executePineScript } from './utils/pineEngine';
+import { computeAllIndicators } from './utils/indicators';
+import {
+  buildWorkspaceBackup,
+  importWorkspaceBackup,
+  loadActiveIndicators,
+  loadDrawingsForSymbol,
+  loadFavoriteIndicators,
+  loadLastSession,
+  loadMultiChartConfig,
+  loadPineScripts,
+  loadWatchlistCategories,
+  saveActiveIndicators,
+  saveDrawingsForSymbol,
+  saveFavoriteIndicators,
+  saveLastSession,
+  saveMultiChartConfig,
+  savePineScripts,
+  saveWatchlistCategories,
+} from './utils/storageService';
+
+type InteractionMode =
+  | { readonly kind: 'idle' }
+  | {
+      readonly kind: 'pan';
+      readonly startX: number;
+      readonly startY: number;
+      readonly initialRightOffset: number;
+      readonly initialMinPrice: number;
+      readonly initialMaxPrice: number;
+    }
+  | {
+      readonly kind: 'scale_price';
+      readonly startY: number;
+      readonly initialMinPrice: number;
+      readonly initialMaxPrice: number;
+    }
+  | {
+      readonly kind: 'scale_time';
+      readonly startX: number;
+      readonly initialSpacing: number;
+    }
+  | {
+      readonly kind: 'drag_drawing';
+      readonly drawingId: string;
+      readonly handleId: string | null;
+      readonly startPoint: ChartPoint;
+      readonly originalDrawing: DrawingObject;
+      readonly snapshotBeforeDrag: ReadonlyArray<DrawingObject>;
+      readonly hasMoved: boolean;
+    }
+  | {
+      readonly kind: 'brush';
+      readonly points: Array<ChartPoint>;
+    }
+  | {
+      readonly kind: 'measure';
+      readonly anchor: ChartPoint;
+      readonly isPointerDown: boolean;
+      readonly startX: number;
+      readonly startY: number;
+    }
+  | {
+      readonly kind: 'creating';
+      readonly tool: DrawingToolType;
+      readonly step: 1 | 2;
+      readonly anchor1: ChartPoint;
+      readonly anchor2: ChartPoint | null;
+      readonly pointerDownX: number;
+      readonly pointerDownY: number;
+      readonly isPointerDown: boolean;
+    };
+
+interface TextEditorModalState {
+  readonly mode: 'create' | 'edit';
+  readonly editingId: string | null;
+  readonly point: ChartPoint;
+  readonly screenX: number;
+  readonly screenY: number;
+  readonly value: string;
+}
+
+interface QuickTextEditorState {
+  readonly drawingId: string;
+  readonly value: string;
+  readonly screenX: number;
+  readonly screenY: number;
+}
+
+interface ContextMenuState {
+  readonly x: number;
+  readonly y: number;
+  readonly chartPoint: ChartPoint;
+  readonly targetDrawingId: string | null;
+}
+
+const INITIAL_VIEWPORT: ViewportState = {
+  rightOffset: CHART_LIMITS.DEFAULT_RIGHT_OFFSET,
+  candleSpacing: CHART_LIMITS.DEFAULT_CANDLE_SPACING,
+  autoScale: true,
+  logScale: false,
+  percentScale: false,
+  manualMinPrice: 0,
+  manualMaxPrice: 100,
+};
+
+const INITIAL_CROSSHAIR: CrosshairState = {
+  visible: false,
+  x: 0,
+  y: 0,
+  hoveredIndex: null,
+  hoveredPrice: null,
+  activePane: null,
+};
+
+function createUniqueId(): string {
+  return `drw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/** Paralel kanal aracı için keskin özel SVG ikonu */
+function ParallelChannelIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <line x1="4" y1="15" x2="18" y2="5" />
+      <line x1="6" y1="20" x2="20" y2="10" />
+      <line x1="5" y1="17.5" x2="19" y2="7.5" strokeDasharray="2 3" strokeOpacity="0.6" />
+    </svg>
+  );
+}
+
+/** Dikey çizgi aracı için özel SVG ikonu */
+function VerticalLineIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      className={className}
+    >
+      <line x1="12" y1="3" x2="12" y2="21" />
+      <circle cx="12" cy="12" r="2.2" fill="currentColor" />
+    </svg>
+  );
+}
+
+function formatIstanbulClock(): string {
+  try {
+    return new Intl.DateTimeFormat('tr-TR', {
+      timeZone: 'Europe/Istanbul',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(new Date());
+  } catch {
+    return new Date().toLocaleTimeString('tr-TR', { hour12: false });
+  }
+}
+
+function getPaneGridPlacement(
+  preset: ChartLayoutPreset,
+  slotIndex: number
+): React.CSSProperties {
+  switch (preset) {
+    case '2h':
+      return { gridColumn: slotIndex === 0 ? '1 / 2' : '2 / 3', gridRow: '1 / 2' };
+    case '2v':
+      return { gridColumn: '1 / 2', gridRow: slotIndex === 0 ? '1 / 2' : '2 / 3' };
+    case '3':
+      if (slotIndex === 0) return { gridColumn: '1 / 2', gridRow: '1 / 3' };
+      if (slotIndex === 1) return { gridColumn: '2 / 3', gridRow: '1 / 2' };
+      return { gridColumn: '2 / 3', gridRow: '2 / 3' };
+    case '3t':
+      if (slotIndex === 0) return { gridColumn: '1 / 3', gridRow: '1 / 2' };
+      if (slotIndex === 1) return { gridColumn: '1 / 2', gridRow: '2 / 3' };
+      return { gridColumn: '2 / 3', gridRow: '2 / 3' };
+    case '3h':
+      return {
+        gridColumn: `${slotIndex + 1} / ${slotIndex + 2}`,
+        gridRow: '1 / 2',
+      };
+    case '4':
+      return {
+        gridColumn: slotIndex % 2 === 0 ? '1 / 2' : '2 / 3',
+        gridRow: slotIndex < 2 ? '1 / 2' : '2 / 3',
+      };
+    case '6':
+      return {
+        gridColumn: `${(slotIndex % 3) + 1} / ${(slotIndex % 3) + 2}`,
+        gridRow: slotIndex < 3 ? '1 / 2' : '2 / 3',
+      };
+    default:
+      return { gridColumn: '1 / 2', gridRow: '1 / 2' };
+  }
+}
+
+export default function App() {
+  const initialSession = useMemo(() => loadLastSession(), []);
+  const isMacPlatform = useMemo(
+    () =>
+      typeof navigator !== 'undefined' &&
+      /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent),
+    []
+  );
+  const altLabel = isMacPlatform ? '⌥' : 'Alt+';
+  const cmdLabel = isMacPlatform ? '⌘' : 'Ctrl+';
+
+  // --- Çoklu Grafik Düzeni (Tek Gerçek Kaynak: Aktif Panel symbol/timeframe/chartStyle) ---
+  // Mimar Notu: Aktif panelin sembol, zaman dilimi ve grafik tipi doğrudan multiChart
+  // durumundan türetilir; böylece çoklu panel senkronizasyonu (Sembol / Zaman Dilimi) ve
+  // panel geçişleri tek atomik güncelleme ile sıfır çelişkiyle çalışır.
+  const [multiChart, setMultiChart] = useState<MultiChartConfig>(() =>
+    loadMultiChartConfig(initialSession.symbol, initialSession.timeframe)
+  );
+  const [isPaneMaximized, setIsPaneMaximized] = useState<boolean>(false);
+  const [externalHoverTimestamp, setExternalHoverTimestamp] = useState<number | null>(null);
+  const [syncedTimeRange, setSyncedTimeRange] = useState<SyncedTimeRange | null>(null);
+  const [activeSplitterAxis, setActiveSplitterAxis] = useState<'col' | 'row' | 'both' | null>(null);
+  const [drawingsRevision, setDrawingsRevision] = useState<number>(0);
+
+  const activePresetMeta = useMemo(
+    () => CHART_LAYOUT_PRESETS.find((p) => p.id === multiChart.preset) ?? CHART_LAYOUT_PRESETS[0],
+    [multiChart.preset]
+  );
+  const visiblePaneCount = activePresetMeta.paneCount;
+  const safeActivePaneIndex =
+    multiChart.activePaneIndex < visiblePaneCount ? multiChart.activePaneIndex : 0;
+  const activePane = multiChart.panes[safeActivePaneIndex] ?? multiChart.panes[0];
+
+  const symbol = activePane.symbol;
+  const timeframe = activePane.timeframe;
+  const chartStyle = activePane.chartStyle;
+
+  const setSymbol = useCallback((nextSymbol: string) => {
+    setMultiChart((prev) => ({
+      ...prev,
+      panes: prev.panes.map((pane, idx) =>
+        prev.syncSymbol || idx === prev.activePaneIndex ? { ...pane, symbol: nextSymbol } : pane
+      ),
+    }));
+  }, []);
+
+  const setTimeframe = useCallback((nextTimeframe: TimeframeKey) => {
+    setMultiChart((prev) => ({
+      ...prev,
+      panes: prev.panes.map((pane, idx) =>
+        prev.syncTimeframe || idx === prev.activePaneIndex
+          ? { ...pane, timeframe: nextTimeframe }
+          : pane
+      ),
+    }));
+  }, []);
+
+  const setChartStyle = useCallback((nextStyle: ChartStyle) => {
+    setMultiChart((prev) => ({
+      ...prev,
+      panes: prev.panes.map((pane, idx) =>
+        idx === prev.activePaneIndex ? { ...pane, chartStyle: nextStyle } : pane
+      ),
+    }));
+  }, []);
+
+  // --- Piyasa Verisi Durumu ---
+  const [candles, setCandles] = useState<ReadonlyArray<Candle>>([]);
+  const [dataSource, setDataSource] = useState<DataSourceMode>(DataSourceMode.SIMULATION);
+  const [dataWarning, setDataWarning] = useState<string | null>(null);
+  const [isLoadingData, setIsLoadingData] = useState<boolean>(true);
+  const [refreshToken, setRefreshToken] = useState<number>(0);
+
+  // --- Kategorili İzleme Listesi ve Panel Durumları ---
+  const [watchlistCategories, setWatchlistCategories] = useState<ReadonlyArray<WatchlistCategory>>(
+    () => loadWatchlistCategories()
+  );
+  const [activeCategoryId, setActiveCategoryId] = useState<string>(
+    () => loadWatchlistCategories()[0]?.id ?? 'cat_bist_ana'
+  );
+  const [watchlistAddTrigger, setWatchlistAddTrigger] = useState<number>(0);
+  const [watchlistOpen, setWatchlistOpen] = useState<boolean>(true);
+  const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
+  const [goToDateOpen, setGoToDateOpen] = useState<boolean>(false);
+  const [highlightedDateIdx, setHighlightedDateIdx] = useState<number | null>(null);
+  const [clockText, setClockText] = useState<string>(() => formatIstanbulClock());
+
+  // --- Çubuk Tekrarı (Bar Replay) Durum Makinesi ---
+  // Mimar Notu: 'ready' ve 'playing' aşamalarında tüm grafik, indikatör ve çizim projeksiyonları
+  // yalnızca displayCandles = candles.slice(0, replayIndex + 1) üzerinden çalışır (sıfır gelecek sızıntısı).
+  const [replayPhase, setReplayPhase] = useState<ReplayPhase>('off');
+  const [replayIndex, setReplayIndex] = useState<number>(0);
+  const [replaySpeed, setReplaySpeed] = useState<number>(1);
+  const [replayHoverIndex, setReplayHoverIndex] = useState<number | null>(null);
+
+  // --- Popover & Bağlam Menüsü Durumları ---
+  const [stockMenuOpen, setStockMenuOpen] = useState<boolean>(false);
+  const [stockQuery, setStockQuery] = useState<string>('');
+  const [chartStyleMenuOpen, setChartStyleMenuOpen] = useState<boolean>(false);
+  const [indicatorsModalOpen, setIndicatorsModalOpen] = useState<boolean>(false);
+  const [saveMenuOpen, setSaveMenuOpen] = useState<boolean>(false);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState<boolean>(false);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+
+  // --- Teknik İndikatörler (technicalindicators tabanlı 21 gösterge) ---
+  const [activeIndicators, setActiveIndicators] = useState<ReadonlyArray<ActiveIndicator>>(() =>
+    loadActiveIndicators()
+  );
+  const [favoriteIndicators, setFavoriteIndicators] = useState<ReadonlyArray<IndicatorId>>(() =>
+    loadFavoriteIndicators()
+  );
+
+  // --- Pine Script v5 Editör & Çalıştırma Motoru Durumu ---
+  const initialPineScripts = useMemo(() => loadPineScripts(), []);
+  const [pineScripts, setPineScripts] = useState<ReadonlyArray<PineScriptItem>>(initialPineScripts);
+  const [pineEditorOpen, setPineEditorOpen] = useState<boolean>(false);
+  const [pineDrawerHeight, setPineDrawerHeight] = useState<number>(280);
+  const [activePineScriptId, setActivePineScriptId] = useState<string>(
+    () => initialPineScripts[0]?.id ?? 'pine_default_ema_cross'
+  );
+  const [pineDraftCode, setPineDraftCode] = useState<string>(
+    () => initialPineScripts[0]?.code ?? ''
+  );
+
+  // --- Çizim Araçları, Modlar ve Atomik Hisse-Çizim Durumu ---
+  // Mimar Notu: Hisse değişiminde eski hissenin çizimlerinin yeni hisse anahtarına
+  // yanlışlıkla yazılmasını önlemek için symbol ve çizim dizisi tek atomik state'te tutulur.
+  const [activeTool, setActiveTool] = useState<DrawingToolType>(DrawingToolType.SELECT);
+  const [magnetEnabled, setMagnetEnabled] = useState<boolean>(false);
+  const [stayInDrawingMode, setStayInDrawingMode] = useState<boolean>(false);
+  const [drawingsLocked, setDrawingsLocked] = useState<boolean>(false);
+  const [drawingsVisible, setDrawingsVisible] = useState<boolean>(true);
+
+  const [drawingState, setDrawingState] = useState<{
+    readonly symbol: string;
+    readonly items: ReadonlyArray<DrawingObject>;
+  }>(() => ({
+    symbol: initialSession.symbol,
+    items: loadDrawingsForSymbol(initialSession.symbol),
+  }));
+  const drawings = drawingState.symbol === symbol ? drawingState.items : [];
+
+  const [undoStack, setUndoStack] = useState<ReadonlyArray<ReadonlyArray<DrawingObject>>>([]);
+  const [redoStack, setRedoStack] = useState<ReadonlyArray<ReadonlyArray<DrawingObject>>>([]);
+  const [clipboardDrawing, setClipboardDrawing] = useState<DrawingObject | null>(null);
+
+  const [draftDrawing, setDraftDrawing] = useState<DrawingObject | null>(null);
+  const [measureOverlay, setMeasureOverlay] = useState<MeasureOverlay | null>(null);
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
+  const [textEditor, setTextEditor] = useState<TextEditorModalState | null>(null);
+  const [quickTextEditor, setQuickTextEditor] = useState<QuickTextEditorState | null>(null);
+  const [textModalDrawingId, setTextModalDrawingId] = useState<string | null>(null);
+
+  // --- Grafik Görünüm ve Etkileşim Durumu ---
+  const [viewport, setViewport] = useState<ViewportState>(INITIAL_VIEWPORT);
+  const [crosshair, setCrosshair] = useState<CrosshairState>(INITIAL_CROSSHAIR);
+  const [magnetSnap, setMagnetSnap] = useState<MagnetSnapResult | null>(null);
+  const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({
+    width: 1000,
+    height: 600,
+  });
+  const [cursorStyle, setCursorStyle] = useState<string>('crosshair');
+  const [shortcutToast, setShortcutToast] = useState<string | null>(null);
+
+  // --- Ref'ler ---
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const interactionRef = useRef<InteractionMode>({ kind: 'idle' });
+  const stockDropdownRef = useRef<HTMLDivElement | null>(null);
+  const chartStyleDropdownRef = useRef<HTMLDivElement | null>(null);
+  const saveDropdownRef = useRef<HTMLDivElement | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+  const clearPopoverRef = useRef<HTMLDivElement | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const textInputRef = useRef<HTMLInputElement | null>(null);
+  const quickTextInputRef = useRef<HTMLInputElement | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const pendingGoToTimestampRef = useRef<number | null>(null);
+  const multiGridRef = useRef<HTMLDivElement | null>(null);
+  const syncTimeRangeNonceRef = useRef<number>(0);
+  const lastAppliedActiveSyncNonceRef = useRef<number>(-1);
+  const skipNextActiveTimeRangeBroadcastRef = useRef<boolean>(false);
+  const replayTargetTimeRef = useRef<number | null>(null);
+  const replayPhaseRef = useRef<ReplayPhase>('off');
+  replayPhaseRef.current = replayPhase;
+
+  const showShortcutToast = useCallback((message: string) => {
+    setShortcutToast(message);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setShortcutToast(null);
+      toastTimerRef.current = null;
+    }, 2000);
+  }, []);
+
+  const flashHighlightedCandle = useCallback((candleIdx: number) => {
+    setHighlightedDateIdx(candleIdx);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedDateIdx(null);
+      highlightTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  // İlk açılışta iframe içi klavye odağını yakala
+  useEffect(() => {
+    rootRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
+  // --- Türetilmiş Veriler ---
+  const stockMeta = useMemo(() => resolveStockMeta(symbol), [symbol]);
+  const isReplaySliced =
+    (replayPhase === 'ready' || replayPhase === 'playing') && candles.length > 0;
+  const displayCandles = useMemo(() => {
+    if (!isReplaySliced) return candles;
+    const safeEnd = Math.max(1, Math.min(candles.length, replayIndex + 1));
+    return candles.slice(0, safeEnd);
+  }, [candles, isReplaySliced, replayIndex]);
+
+  const indicatorSeries = useMemo(() => computeAllIndicators(displayCandles), [displayCandles]);
+
+  const stepSeconds = TIMEFRAME_SPECS[timeframe].stepSeconds;
+
+  const pineContext = useMemo<PineExecutionContext>(
+    () => ({
+      symbol,
+      stepSeconds,
+      timeframeLabel: TIMEFRAME_SPECS[timeframe].label,
+    }),
+    [stepSeconds, symbol, timeframe]
+  );
+
+  // Aktif Pine Script v5/v6 komut dosyalarını yalnızca görünür (Çubuk Tekrarı uyumlu) mumlar üzerinde çalıştır
+  const compiledPineOutputs = useMemo(
+    () =>
+      pineScripts
+        .filter((script) => script.enabled)
+        .map((script) =>
+          executePineScript(
+            script.id,
+            script.name,
+            script.code,
+            displayCandles,
+            script.visible,
+            pineContext
+          )
+        ),
+    [displayCandles, pineContext, pineScripts]
+  );
+
+  const activePineOverlayOutputs = useMemo(
+    () =>
+      compiledPineOutputs.filter(
+        (s) => s.overlay && s.diagnostics.every((d) => d.severity !== 'error')
+      ),
+    [compiledPineOutputs]
+  );
+
+  const activePineSubPaneOutputs = useMemo(
+    () =>
+      compiledPineOutputs.filter(
+        (s) => !s.overlay && s.diagnostics.every((d) => d.severity !== 'error')
+      ),
+    [compiledPineOutputs]
+  );
+
+  const visiblePineTables = useMemo(
+    () =>
+      compiledPineOutputs
+        .filter((s) => s.visible && s.diagnostics.every((d) => d.severity !== 'error'))
+        .flatMap((s) => s.tables),
+    [compiledPineOutputs]
+  );
+
+  const activePineScript = useMemo(
+    () => pineScripts.find((s) => s.id === activePineScriptId) ?? pineScripts[0] ?? null,
+    [activePineScriptId, pineScripts]
+  );
+
+  const isPineDraftDirty = Boolean(activePineScript && activePineScript.code !== pineDraftCode);
+
+  const pineEditorPreview = useMemo(() => {
+    if (!pineEditorOpen || !activePineScript) return null;
+    return executePineScript(
+      activePineScript.id,
+      activePineScript.name,
+      pineDraftCode,
+      displayCandles,
+      true,
+      pineContext
+    );
+  }, [activePineScript, displayCandles, pineContext, pineDraftCode, pineEditorOpen]);
+
+  const layout = useMemo(
+    () =>
+      computeChartLayout(
+        canvasSize.width,
+        canvasSize.height,
+        activeIndicators,
+        activePineSubPaneOutputs
+      ),
+    [activeIndicators, activePineSubPaneOutputs, canvasSize.height, canvasSize.width]
+  );
+
+  const activeOverlayIndicators = useMemo(
+    () => activeIndicators.filter((item) => INDICATOR_MAP[item.id]?.placement === 'overlay'),
+    [activeIndicators]
+  );
+
+  const hoveredPineLabelTooltip = useMemo(() => {
+    if (!crosshair.visible || crosshair.activePane !== 'main') return null;
+    return hitTestPineLabelTooltip(
+      crosshair.x,
+      crosshair.y,
+      activePineOverlayOutputs,
+      displayCandles,
+      timeframe,
+      viewport,
+      layout.mainPane
+    );
+  }, [
+    activePineOverlayOutputs,
+    crosshair.activePane,
+    crosshair.visible,
+    crosshair.x,
+    crosshair.y,
+    displayCandles,
+    layout.mainPane,
+    timeframe,
+    viewport,
+  ]);
+
+  // Mimar Notu: Kayıtlı çizimlerin zaman damgaları aktif zaman diliminin mum dizisine
+  // dinamik olarak yansıtılır; 1G'de çizilen bir trend 15D/1S/4S/1H'de birebir doğru yerde görünür.
+  const projectedDrawings = useMemo(
+    () => drawings.map((d) => projectDrawingToCandles(d, displayCandles, stepSeconds)),
+    [displayCandles, drawings, stepSeconds]
+  );
+
+  const selectedDrawing = useMemo(
+    () => projectedDrawings.find((d) => d.id === selectedDrawingId) ?? null,
+    [projectedDrawings, selectedDrawingId]
+  );
+
+  // Başka panelden gelen senkronize tarih damgasını aktif panelin artı işaretine yansıt
+  const effectiveActiveCrosshair = useMemo<CrosshairState>(() => {
+    if (crosshair.visible || !multiChart.syncCrosshair || externalHoverTimestamp === null) {
+      return crosshair;
+    }
+    if (displayCandles.length === 0) return crosshair;
+    const rawIdx = Math.round(timestampToIndex(externalHoverTimestamp, displayCandles, stepSeconds));
+    if (rawIdx < 0 || rawIdx >= displayCandles.length) return crosshair;
+
+    const x = indexToX(rawIdx, displayCandles.length, viewport, layout.mainPane.width);
+    if (x < 0 || x > layout.mainPane.width) return crosshair;
+
+    const { minPrice, maxPrice } = computeVisiblePriceRange(
+      displayCandles,
+      viewport,
+      layout.mainPane.width
+    );
+    const candle = displayCandles[rawIdx];
+    const y = priceToY(candle.close, minPrice, maxPrice, layout.mainPane, viewport.logScale);
+
+    return {
+      visible: true,
+      x,
+      y: Math.max(layout.mainPane.y, Math.min(layout.mainPane.height - 1, y)),
+      hoveredIndex: rawIdx,
+      hoveredPrice: candle.close,
+      activePane: 'main',
+    };
+  }, [
+    crosshair,
+    displayCandles,
+    externalHoverTimestamp,
+    layout.mainPane,
+    multiChart.syncCrosshair,
+    stepSeconds,
+    viewport,
+  ]);
+
+  const activePaneHoverTimestamp = useMemo(() => {
+    if (!multiChart.syncCrosshair || !crosshair.visible || crosshair.hoveredIndex === null) {
+      return null;
+    }
+    return displayCandles[crosshair.hoveredIndex]?.time ?? null;
+  }, [crosshair.hoveredIndex, crosshair.visible, displayCandles, multiChart.syncCrosshair]);
+
+  // --- Tarih Aralığı Senkronizasyonu (Yardımcı Panel -> Aktif Panel) ---
+  // Mimar Notu: Sonsuz döngüyü önlemek için gelen güncelleme nonce ile işaretlenir
+  // ve aktif panelin hemen ardından geri yayın yapması skipNextActiveTimeRangeBroadcastRef ile engellenir.
+  useEffect(() => {
+    if (
+      !multiChart.syncTimeRange ||
+      !syncedTimeRange ||
+      syncedTimeRange.sourcePaneIndex === safeActivePaneIndex ||
+      syncedTimeRange.nonce === lastAppliedActiveSyncNonceRef.current ||
+      displayCandles.length === 0 ||
+      layout.mainPane.width <= 40
+    ) {
+      return;
+    }
+    lastAppliedActiveSyncNonceRef.current = syncedTimeRange.nonce;
+    const desiredBars = Math.max(8, syncedTimeRange.visibleSpanSec / stepSeconds);
+    const nextSpacing = Math.max(
+      CHART_LIMITS.MIN_CANDLE_SPACING,
+      Math.min(CHART_LIMITS.MAX_CANDLE_SPACING, layout.mainPane.width / desiredBars)
+    );
+    const targetRightIndex = timestampToIndex(
+      syncedTimeRange.rightTimestamp,
+      displayCandles,
+      stepSeconds
+    );
+    const rawRightOffset = targetRightIndex - (displayCandles.length - 1);
+    const clampedOffset = clampRightOffset(
+      rawRightOffset,
+      displayCandles.length,
+      layout.mainPane.width,
+      nextSpacing
+    );
+
+    skipNextActiveTimeRangeBroadcastRef.current = true;
+    setViewport((prev) => {
+      if (
+        Math.abs(prev.candleSpacing - nextSpacing) < 0.05 &&
+        Math.abs(prev.rightOffset - clampedOffset) < 0.05
+      ) {
+        skipNextActiveTimeRangeBroadcastRef.current = false;
+        return prev;
+      }
+      return {
+        ...prev,
+        candleSpacing: nextSpacing,
+        rightOffset: clampedOffset,
+      };
+    });
+  }, [
+    displayCandles,
+    layout.mainPane.width,
+    multiChart.syncTimeRange,
+    safeActivePaneIndex,
+    stepSeconds,
+    syncedTimeRange,
+  ]);
+
+  // --- Tarih Aralığı Senkronizasyonu (Aktif Panel -> Yardımcı Paneller) ---
+  useEffect(() => {
+    if (
+      !multiChart.syncTimeRange ||
+      visiblePaneCount <= 1 ||
+      isPaneMaximized ||
+      displayCandles.length === 0 ||
+      layout.mainPane.width <= 40
+    ) {
+      return;
+    }
+    if (skipNextActiveTimeRangeBroadcastRef.current) {
+      skipNextActiveTimeRangeBroadcastRef.current = false;
+      return;
+    }
+    const rightIndex = xToIndex(
+      layout.mainPane.width,
+      displayCandles.length,
+      viewport,
+      layout.mainPane.width
+    );
+    const rightTimestamp = indexToTimestamp(rightIndex, displayCandles, stepSeconds);
+    const visibleSpanSec = (layout.mainPane.width / viewport.candleSpacing) * stepSeconds;
+    syncTimeRangeNonceRef.current += 1;
+    setSyncedTimeRange({
+      sourcePaneIndex: safeActivePaneIndex,
+      rightTimestamp,
+      visibleSpanSec,
+      nonce: syncTimeRangeNonceRef.current,
+    });
+  }, [
+    displayCandles,
+    isPaneMaximized,
+    layout.mainPane.width,
+    multiChart.syncTimeRange,
+    safeActivePaneIndex,
+    stepSeconds,
+    viewport,
+    visiblePaneCount,
+  ]);
+
+  const hudCandleData = useMemo(() => {
+    if (displayCandles.length === 0) return null;
+    const idx =
+      effectiveActiveCrosshair.hoveredIndex !== null &&
+      effectiveActiveCrosshair.hoveredIndex >= 0 &&
+      effectiveActiveCrosshair.hoveredIndex < displayCandles.length
+        ? effectiveActiveCrosshair.hoveredIndex
+        : displayCandles.length - 1;
+    const candle = displayCandles[idx];
+    const prevClose = idx > 0 ? displayCandles[idx - 1].close : candle.open;
+    const change = candle.close - prevClose;
+    const changePct = prevClose > 0 ? (change / prevClose) * 100 : 0;
+
+    return {
+      index: idx,
+      candle,
+      change,
+      changePct,
+      isUp: candle.close >= candle.open,
+    };
+  }, [displayCandles, effectiveActiveCrosshair.hoveredIndex]);
+
+  // --- Atomik Çizim Güncelleme & Anlık Kalıcı Kayıt (Undo / Redo Destekli) ---
+  const updateActiveDrawings = useCallback(
+    (updater: (prev: ReadonlyArray<DrawingObject>) => ReadonlyArray<DrawingObject>) => {
+      setDrawingState((prev) => {
+        const baseItems = prev.symbol === symbol ? prev.items : loadDrawingsForSymbol(symbol);
+        const nextItems = updater(baseItems);
+        if (nextItems === baseItems && prev.symbol === symbol) return prev;
+        saveDrawingsForSymbol(symbol, nextItems);
+        setLastSavedAt(formatIstanbulClock());
+        return { symbol, items: nextItems };
+      });
+    },
+    [symbol]
+  );
+
+  const commitDrawings = useCallback(
+    (updater: (prev: ReadonlyArray<DrawingObject>) => ReadonlyArray<DrawingObject>) => {
+      setDrawingState((prev) => {
+        const baseItems = prev.symbol === symbol ? prev.items : loadDrawingsForSymbol(symbol);
+        const nextItems = updater(baseItems);
+        if (nextItems === baseItems && prev.symbol === symbol) return prev;
+        setUndoStack((stack) => [...stack.slice(-(CHART_LIMITS.MAX_UNDO_HISTORY - 1)), baseItems]);
+        setRedoStack([]);
+        saveDrawingsForSymbol(symbol, nextItems);
+        setLastSavedAt(formatIstanbulClock());
+        return { symbol, items: nextItems };
+      });
+    },
+    [symbol]
+  );
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((stack) => {
+      if (stack.length === 0) return stack;
+      const previous = stack[stack.length - 1];
+      setDrawingState((current) => {
+        const baseItems = current.symbol === symbol ? current.items : loadDrawingsForSymbol(symbol);
+        setRedoStack((r) => [...r, baseItems]);
+        saveDrawingsForSymbol(symbol, previous);
+        setLastSavedAt(formatIstanbulClock());
+        return { symbol, items: previous };
+      });
+      setSelectedDrawingId(null);
+      return stack.slice(0, -1);
+    });
+  }, [symbol]);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((stack) => {
+      if (stack.length === 0) return stack;
+      const next = stack[stack.length - 1];
+      setDrawingState((current) => {
+        const baseItems = current.symbol === symbol ? current.items : loadDrawingsForSymbol(symbol);
+        setUndoStack((u) => [...u, baseItems]);
+        saveDrawingsForSymbol(symbol, next);
+        setLastSavedAt(formatIstanbulClock());
+        return { symbol, items: next };
+      });
+      setSelectedDrawingId(null);
+      return stack.slice(0, -1);
+    });
+  }, [symbol]);
+
+  const handleManualSave = useCallback(() => {
+    const ok = saveDrawingsForSymbol(symbol, drawings);
+    saveWatchlistCategories(watchlistCategories);
+    saveActiveIndicators(activeIndicators);
+    saveFavoriteIndicators(favoriteIndicators);
+    saveLastSession(symbol, timeframe);
+    const now = formatIstanbulClock();
+    setLastSavedAt(now);
+    if (ok) {
+      console.info(`[KAYIT] ${symbol} için ${drawings.length} çizim, göstergeler ve izleme listesi kaydedildi.`);
+      showShortcutToast(`${symbol} · ${drawings.length} çizim kaydedildi`);
+    } else {
+      showShortcutToast('Kayıt sırasında tarayıcı depolama hatası oluştu');
+    }
+  }, [
+    activeIndicators,
+    drawings,
+    favoriteIndicators,
+    showShortcutToast,
+    symbol,
+    timeframe,
+    watchlistCategories,
+  ]);
+
+  const handleExportWorkspace = useCallback(() => {
+    saveDrawingsForSymbol(symbol, drawings);
+    const payload = buildWorkspaceBackup(watchlistCategories, activeIndicators, favoriteIndicators);
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bist-analiz-yedek-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setSaveMenuOpen(false);
+    showShortcutToast('Çizimler, göstergeler ve kategoriler JSON olarak indirildi');
+  }, [activeIndicators, drawings, favoriteIndicators, showShortcutToast, symbol, watchlistCategories]);
+
+  const handleImportWorkspaceFile = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const text = typeof reader.result === 'string' ? reader.result : '';
+          const imported = importWorkspaceBackup(text);
+          if (imported.watchlistCategories) {
+            setWatchlistCategories(imported.watchlistCategories);
+            setActiveCategoryId(imported.watchlistCategories[0]?.id ?? 'cat_bist_ana');
+          }
+          if (imported.activeIndicators) {
+            setActiveIndicators(imported.activeIndicators);
+          }
+          if (imported.favoriteIndicators) {
+            setFavoriteIndicators(imported.favoriteIndicators);
+          }
+          setDrawingState({ symbol, items: loadDrawingsForSymbol(symbol) });
+          setLastSavedAt(formatIstanbulClock());
+          setSaveMenuOpen(false);
+          showShortcutToast(
+            `${imported.symbolsCount} hissede ${imported.drawingsCount} çizim geri yüklendi`
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Geçersiz dosya';
+          console.error(`[KRİTİK_HATA] Yedek dosyası okunamadı: ${msg}`);
+          showShortcutToast('Yedek dosyası okunamadı (geçersiz JSON)');
+        }
+      };
+      reader.readAsText(file);
+    },
+    [showShortcutToast, symbol]
+  );
+
+  // --- İstanbul Canlı Saati ---
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockText(formatIstanbulClock()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // --- 1. Piyasa Verisi Çekme ---
+  useEffect(() => {
+    let cancelled = false;
+    setIsLoadingData(true);
+
+    fetchBistMarketData(symbol, timeframe).then((result) => {
+      if (cancelled) return;
+      setCandles(result.candles);
+      setDataSource(result.source);
+      setDataWarning(result.warningMessage);
+      setIsLoadingData(false);
+
+      const pendingTs = pendingGoToTimestampRef.current;
+      const activeReplayPhase = replayPhaseRef.current;
+      const activeReplayTs = replayTargetTimeRef.current;
+
+      if (
+        (activeReplayPhase === 'ready' || activeReplayPhase === 'playing') &&
+        activeReplayTs !== null &&
+        result.candles.length > 0
+      ) {
+        // Mimar Notu: Zaman dilimi değiştiğinde Çubuk Tekrarı kesim zamanı Math.floor ile korunur;
+        // böylece düşük veya yüksek periyoda geçildiğinde gelecek mumlar asla sızmaz.
+        const specStep = TIMEFRAME_SPECS[timeframe].stepSeconds;
+        const minIdx = Math.min(REPLAY_MIN_VISIBLE_BARS, Math.max(0, result.candles.length - 1));
+        const rawIdx = Math.floor(timestampToIndex(activeReplayTs, result.candles, specStep));
+        const mappedIdx = Math.max(minIdx, Math.min(result.candles.length - 1, rawIdx));
+        setReplayIndex(mappedIdx);
+        setViewport((prev) => ({
+          ...INITIAL_VIEWPORT,
+          rightOffset: CHART_LIMITS.DEFAULT_RIGHT_OFFSET + 6,
+          autoScale: true,
+          logScale: prev.logScale,
+          percentScale: prev.percentScale,
+        }));
+      } else if (pendingTs !== null && result.candles.length > 0) {
+        pendingGoToTimestampRef.current = null;
+        const specStep = TIMEFRAME_SPECS[timeframe].stepSeconds;
+        const rawIdx = timestampToIndex(pendingTs, result.candles, specStep);
+        const targetIdx = Math.max(0, Math.min(result.candles.length - 1, Math.round(rawIdx)));
+        const lastIdx = result.candles.length - 1;
+        const spacing = INITIAL_VIEWPORT.candleSpacing;
+        const plotW = Math.max(200, canvasSize.width - CHART_LIMITS.PRICE_AXIS_WIDTH);
+        const desiredOffset = (plotW * 0.5) / spacing - (lastIdx - targetIdx);
+        const clamped = clampRightOffset(desiredOffset, result.candles.length, plotW, spacing);
+
+        setViewport((prev) => ({
+          ...INITIAL_VIEWPORT,
+          candleSpacing: spacing,
+          rightOffset: clamped,
+          autoScale: true,
+          logScale: prev.logScale,
+          percentScale: prev.percentScale,
+        }));
+        flashHighlightedCandle(targetIdx);
+        const labelDate = formatCandleTimestamp(result.candles[targetIdx].time, timeframe, true);
+        showShortcutToast(`${labelDate} tarihine gidildi`);
+      } else {
+        setViewport((prev) => ({
+          ...INITIAL_VIEWPORT,
+          logScale: prev.logScale,
+          percentScale: prev.percentScale,
+        }));
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [symbol, timeframe, refreshToken]);
+
+  // --- 2. Hisse Değiştiğinde Kayıtlı Çizimleri Güvenle Yükle ---
+  useEffect(() => {
+    const restored = loadDrawingsForSymbol(symbol);
+    setDrawingState({ symbol, items: restored });
+    setUndoStack([]);
+    setRedoStack([]);
+    setSelectedDrawingId(null);
+    setDraftDrawing(null);
+    setMeasureOverlay(null);
+    setTextEditor(null);
+    setQuickTextEditor(null);
+    setTextModalDrawingId(null);
+    setGoToDateOpen(false);
+    setHighlightedDateIdx(null);
+    setContextMenu(null);
+    setReplayPhase('off');
+    setReplayHoverIndex(null);
+    replayTargetTimeRef.current = null;
+    interactionRef.current = { kind: 'idle' };
+  }, [symbol]);
+
+  // --- 3. Kalıcı Depolama Senkronizasyonu (Hisse Çakışması İmkânsız) ---
+  useEffect(() => {
+    if (drawingState.symbol !== symbol) return;
+    saveDrawingsForSymbol(symbol, drawingState.items);
+  }, [drawingState, symbol]);
+
+  // Zaman damgasız eski kayıtlar yüklendiğinde bir defaya mahsus aktif zaman damgalarıyla mühürle
+  useEffect(() => {
+    if (candles.length === 0 || drawingState.symbol !== symbol) return;
+    if (!drawingState.items.some(drawingNeedsTimestampMigration)) return;
+    setDrawingState((prev) => {
+      if (prev.symbol !== symbol) return prev;
+      const migrated = prev.items.map((d) =>
+        drawingNeedsTimestampMigration(d) ? stampDrawingTimestamps(d, candles, stepSeconds) : d
+      );
+      saveDrawingsForSymbol(symbol, migrated);
+      return { symbol, items: migrated };
+    });
+  }, [candles, drawingState.items, drawingState.symbol, stepSeconds, symbol]);
+
+  useEffect(() => {
+    saveLastSession(symbol, timeframe);
+  }, [symbol, timeframe]);
+
+  useEffect(() => {
+    saveMultiChartConfig(multiChart);
+  }, [multiChart]);
+
+  // Çizimler güncellendiğinde aynı hisseyi gösteren yardımcı panelleri anlık tazele
+  useEffect(() => {
+    setDrawingsRevision((rev) => rev + 1);
+  }, [drawingState]);
+
+  useEffect(() => {
+    saveActiveIndicators(activeIndicators);
+  }, [activeIndicators]);
+
+  useEffect(() => {
+    saveFavoriteIndicators(favoriteIndicators);
+  }, [favoriteIndicators]);
+
+  useEffect(() => {
+    saveWatchlistCategories(watchlistCategories);
+  }, [watchlistCategories]);
+
+  // --- 4. Canvas Boyut İzleyici ---
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setCanvasSize({
+          width: Math.floor(rect.width),
+          height: Math.floor(rect.height),
+        });
+      }
+    };
+
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // --- 5. High-DPI HTML5 Canvas Çizim Döngüsü ---
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const targetW = Math.floor(canvasSize.width * dpr);
+    const targetH = Math.floor(canvasSize.height * dpr);
+
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    const frameId = window.requestAnimationFrame(() => {
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      renderTradingChart({
+        ctx,
+        layout,
+        candles: displayCandles,
+        chartStyle,
+        activeIndicators,
+        indicatorSeries,
+        viewport,
+        timeframe,
+        drawings: projectedDrawings,
+        draftDrawing,
+        measureOverlay,
+        selectedDrawingId,
+        drawingsVisible,
+        crosshair: effectiveActiveCrosshair,
+        magnetSnap,
+        highlightedCandleIndex: highlightedDateIdx,
+        replaySelectIndex: replayPhase === 'selecting' ? replayHoverIndex : null,
+        pineOutputs: compiledPineOutputs,
+      });
+      ctx.restore();
+    });
+
+    return () => window.cancelAnimationFrame(frameId);
+  }, [
+    canvasSize,
+    layout,
+    displayCandles,
+    chartStyle,
+    activeIndicators,
+    indicatorSeries,
+    viewport,
+    timeframe,
+    projectedDrawings,
+    draftDrawing,
+    measureOverlay,
+    selectedDrawingId,
+    drawingsVisible,
+    effectiveActiveCrosshair,
+    magnetSnap,
+    highlightedDateIdx,
+    replayPhase,
+    replayHoverIndex,
+    compiledPineOutputs,
+  ]);
+
+  // Pine Script komut dosyalarını yerel depolamada kalıcılaştır
+  useEffect(() => {
+    savePineScripts(pineScripts);
+  }, [pineScripts]);
+
+  const handleSelectPineScript = useCallback(
+    (scriptId: string) => {
+      const target = pineScripts.find((s) => s.id === scriptId);
+      if (!target) return;
+      setActivePineScriptId(target.id);
+      setPineDraftCode(target.code);
+    },
+    [pineScripts]
+  );
+
+  const handleSavePineScript = useCallback(() => {
+    if (!activePineScript) return;
+    const compiled = executePineScript(
+      activePineScript.id,
+      activePineScript.name,
+      pineDraftCode,
+      displayCandles,
+      activePineScript.visible,
+      pineContext
+    );
+    const resolvedName = compiled.title.trim() || activePineScript.name;
+    setPineScripts((prev) =>
+      prev.map((item) =>
+        item.id === activePineScript.id
+          ? { ...item, name: resolvedName, code: pineDraftCode, updatedAt: Date.now() }
+          : item
+      )
+    );
+    showShortcutToast(`Pine Script kaydedildi: ${resolvedName}`);
+    console.info(`[PINE_EDİTÖR] Komut dosyası kaydedildi: "${resolvedName}".`);
+  }, [activePineScript, displayCandles, pineContext, pineDraftCode, showShortcutToast]);
+
+  const handleApplyPineToChart = useCallback(() => {
+    if (!activePineScript) return;
+    const compiled = executePineScript(
+      activePineScript.id,
+      activePineScript.name,
+      pineDraftCode,
+      displayCandles,
+      true,
+      pineContext
+    );
+    const firstErr = compiled.diagnostics.find((d) => d.severity === 'error');
+    if (firstErr) {
+      showShortcutToast(`Derleme Hatası (Satır ${firstErr.line}): ${firstErr.message}`);
+      console.warn(
+        `[PINE_EDİTÖR] Derleme hatası (Satır ${firstErr.line}): ${firstErr.message}`
+      );
+      return;
+    }
+
+    const resolvedName = compiled.title.trim() || activePineScript.name;
+    setPineScripts((prev) =>
+      prev.map((item) =>
+        item.id === activePineScript.id
+          ? {
+              ...item,
+              name: resolvedName,
+              code: pineDraftCode,
+              enabled: true,
+              visible: true,
+              updatedAt: Date.now(),
+            }
+          : item
+      )
+    );
+    showShortcutToast(
+      `${resolvedName} grafiğe uygulandı (${compiled.overlay ? 'Üst Katman' : 'Alt Panel'})`
+    );
+    console.info(
+      `[PINE_EDİTÖR] "${resolvedName}" başarıyla çalıştırıldı (${compiled.barCount} mum, ${compiled.executionMs} ms).`
+    );
+  }, [activePineScript, displayCandles, pineContext, pineDraftCode, showShortcutToast]);
+
+  const handleRemovePineFromChart = useCallback(
+    (scriptId: string) => {
+      const target = pineScripts.find((s) => s.id === scriptId);
+      setPineScripts((prev) =>
+        prev.map((item) => (item.id === scriptId ? { ...item, enabled: false } : item))
+      );
+      if (target) {
+        showShortcutToast(`${target.name} grafikten kaldırıldı`);
+      }
+    },
+    [pineScripts, showShortcutToast]
+  );
+
+  const handleTogglePineVisibility = useCallback((scriptId: string) => {
+    setPineScripts((prev) =>
+      prev.map((item) => (item.id === scriptId ? { ...item, visible: !item.visible } : item))
+    );
+  }, []);
+
+  const handleCreatePineFromTemplate = useCallback(
+    (template: PineTemplateSpec) => {
+      const newItem: PineScriptItem = {
+        id: `pine_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name: template.name,
+        code: template.code,
+        enabled: false,
+        visible: true,
+        updatedAt: Date.now(),
+      };
+      setPineScripts((prev) => [newItem, ...prev]);
+      setActivePineScriptId(newItem.id);
+      setPineDraftCode(newItem.code);
+      setPineEditorOpen(true);
+      showShortcutToast(`Şablon yüklendi: ${template.name}`);
+    },
+    [showShortcutToast]
+  );
+
+  const handleDeletePineScript = useCallback(
+    (scriptId: string) => {
+      setPineScripts((prev) => {
+        if (prev.length <= 1) return prev;
+        const remaining = prev.filter((item) => item.id !== scriptId);
+        if (scriptId === activePineScriptId && remaining[0]) {
+          setActivePineScriptId(remaining[0].id);
+          setPineDraftCode(remaining[0].code);
+        }
+        return remaining;
+      });
+      showShortcutToast('Komut dosyası silindi');
+    },
+    [activePineScriptId, showShortcutToast]
+  );
+
+  const handleOpenPineScriptInEditor = useCallback(
+    (scriptId: string) => {
+      const target = pineScripts.find((s) => s.id === scriptId);
+      if (target) {
+        setActivePineScriptId(target.id);
+        setPineDraftCode(target.code);
+      }
+      setPineEditorOpen(true);
+    },
+    [pineScripts]
+  );
+
+  // --- 6. Dışarı Tıklayınca Açık Menüleri Kapat ---
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (stockMenuOpen && stockDropdownRef.current && !stockDropdownRef.current.contains(target)) {
+        setStockMenuOpen(false);
+      }
+      if (
+        chartStyleMenuOpen &&
+        chartStyleDropdownRef.current &&
+        !chartStyleDropdownRef.current.contains(target)
+      ) {
+        setChartStyleMenuOpen(false);
+      }
+      if (saveMenuOpen && saveDropdownRef.current && !saveDropdownRef.current.contains(target)) {
+        setSaveMenuOpen(false);
+      }
+      if (
+        clearConfirmOpen &&
+        clearPopoverRef.current &&
+        !clearPopoverRef.current.contains(target)
+      ) {
+        setClearConfirmOpen(false);
+      }
+      if (contextMenu && contextMenuRef.current && !contextMenuRef.current.contains(target)) {
+        setContextMenu(null);
+      }
+    };
+
+    window.addEventListener('mousedown', handleOutsideClick);
+    return () => window.removeEventListener('mousedown', handleOutsideClick);
+  }, [stockMenuOpen, chartStyleMenuOpen, saveMenuOpen, clearConfirmOpen, contextMenu]);
+
+  useEffect(() => {
+    if (stockMenuOpen) {
+      window.setTimeout(() => searchInputRef.current?.focus(), 20);
+    }
+  }, [stockMenuOpen]);
+
+  useEffect(() => {
+    if (textEditor) {
+      window.requestAnimationFrame(() => textInputRef.current?.focus());
+    }
+  }, [textEditor]);
+
+  useEffect(() => {
+    if (quickTextEditor) {
+      window.requestAnimationFrame(() => {
+        const el = quickTextInputRef.current;
+        if (!el) return;
+        el.focus();
+        const len = el.value.length;
+        el.setSelectionRange(len, len);
+      });
+    }
+  }, [quickTextEditor?.drawingId]);
+
+  // --- Yardımcı: Çizim tamamlanınca araç seçimi (Stay in Drawing Mode desteği) ---
+  const finishDrawingPlacement = useCallback(() => {
+    if (!stayInDrawingMode) {
+      setActiveTool(DrawingToolType.SELECT);
+    }
+  }, [stayInDrawingMode]);
+
+  // --- Hisse & Kategorili İzleme Listesi İşleyicileri ---
+  const handleSelectStock = useCallback(
+    (rawTicker: string) => {
+      const clean = sanitizeBistSymbol(rawTicker);
+      setSymbol(clean);
+      setStockQuery('');
+      setStockMenuOpen(false);
+    },
+    [setSymbol]
+  );
+
+  // --- Çoklu Grafik Düzeni İşleyicileri ---
+  const handleSelectLayoutPreset = useCallback(
+    (nextPreset: ChartLayoutPreset) => {
+      const meta = CHART_LAYOUT_PRESETS.find((p) => p.id === nextPreset) ?? CHART_LAYOUT_PRESETS[0];
+      setIsPaneMaximized(false);
+      setExternalHoverTimestamp(null);
+      setMultiChart((prev) => ({
+        ...prev,
+        preset: nextPreset,
+        activePaneIndex: prev.activePaneIndex < meta.paneCount ? prev.activePaneIndex : 0,
+      }));
+      showShortcutToast(`Grafik Düzeni: ${meta.label}`);
+      console.info(`[ÇOKLU_DÜZEN] Düzen değiştirildi: ${meta.label} (${meta.paneCount} panel).`);
+    },
+    [showShortcutToast]
+  );
+
+  const handleActivatePane = useCallback((paneIndex: number) => {
+    setExternalHoverTimestamp(null);
+    setMultiChart((prev) =>
+      prev.activePaneIndex === paneIndex ? prev : { ...prev, activePaneIndex: paneIndex }
+    );
+    window.requestAnimationFrame(() => canvasRef.current?.focus({ preventScroll: true }));
+  }, []);
+
+  const handleSecondarySymbolChange = useCallback((paneIndex: number, nextSymbol: string) => {
+    const clean = sanitizeBistSymbol(nextSymbol);
+    if (!clean) return;
+    setMultiChart((prev) => ({
+      ...prev,
+      panes: prev.panes.map((pane, idx) =>
+        prev.syncSymbol || idx === paneIndex ? { ...pane, symbol: clean } : pane
+      ),
+    }));
+  }, []);
+
+  const handleSecondaryTimeframeChange = useCallback(
+    (paneIndex: number, nextTf: TimeframeKey) => {
+      setMultiChart((prev) => ({
+        ...prev,
+        panes: prev.panes.map((pane, idx) =>
+          prev.syncTimeframe || idx === paneIndex ? { ...pane, timeframe: nextTf } : pane
+        ),
+      }));
+    },
+    []
+  );
+
+  const handleSwapPaneWithActive = useCallback(
+    (paneIndex: number) => {
+      setExternalHoverTimestamp(null);
+      setMultiChart((prev) => {
+        const activeIdx = prev.activePaneIndex;
+        if (
+          paneIndex === activeIdx ||
+          paneIndex < 0 ||
+          paneIndex >= prev.panes.length ||
+          activeIdx < 0 ||
+          activeIdx >= prev.panes.length
+        ) {
+          return prev;
+        }
+        const nextPanes = [...prev.panes];
+        const temp = nextPanes[activeIdx];
+        nextPanes[activeIdx] = nextPanes[paneIndex];
+        nextPanes[paneIndex] = temp;
+        showShortcutToast(`Panel ${activeIdx + 1} ↔ Panel ${paneIndex + 1} yer değiştirdi`);
+        console.info(
+          `[ÇOKLU_DÜZEN] Panel ${activeIdx + 1} ile Panel ${paneIndex + 1} yer değiştirildi.`
+        );
+        return {
+          ...prev,
+          panes: nextPanes,
+        };
+      });
+    },
+    [showShortcutToast]
+  );
+
+  const handleApplyMultiChartTemplate = useCallback(
+    (templateId: MultiChartTemplateId) => {
+      setIsPaneMaximized(false);
+      setExternalHoverTimestamp(null);
+      setMultiChart((prev) => {
+        const currentSym = prev.panes[prev.activePaneIndex]?.symbol ?? prev.panes[0].symbol;
+        const baseStyle = prev.panes[prev.activePaneIndex]?.chartStyle ?? ChartStyle.CANDLES;
+
+        if (templateId === 'mtf') {
+          const mtfFrames: ReadonlyArray<TimeframeKey> = [
+            TimeframeKey.M15,
+            TimeframeKey.H1,
+            TimeframeKey.H4,
+            TimeframeKey.D1,
+          ];
+          const nextPanes = prev.panes.map((pane, idx) =>
+            idx < mtfFrames.length
+              ? { ...pane, symbol: currentSym, timeframe: mtfFrames[idx], chartStyle: baseStyle }
+              : pane
+          );
+          showShortcutToast(`Şablon: ${currentSym} Çoklu Zaman (15D · 1S · 4S · 1G)`);
+          console.info(`[ÇOKLU_DÜZEN] Çoklu Zaman şablonu uygulandı (${currentSym}).`);
+          return {
+            ...prev,
+            preset: '4',
+            activePaneIndex: 0,
+            syncSymbol: true,
+            syncTimeframe: false,
+            colSplit: MULTICHART_SPLIT_LIMITS.DEFAULT,
+            rowSplit: MULTICHART_SPLIT_LIMITS.DEFAULT,
+            panes: nextPanes,
+          };
+        }
+
+        const symbolMatrix: Record<
+          Exclude<MultiChartTemplateId, 'mtf'>,
+          { preset: ChartLayoutPreset; label: string; symbols: ReadonlyArray<string> }
+        > = {
+          banks: {
+            preset: '4',
+            label: 'Bankacılık 4\'lü (AKBNK · GARAN · YKBNK · ISCTR)',
+            symbols: ['AKBNK', 'GARAN', 'YKBNK', 'ISCTR'],
+          },
+          industrials: {
+            preset: '4',
+            label: 'Sanayi & Havacılık 4\'lü (THYAO · ASELS · EREGL · TUPRS)',
+            symbols: ['THYAO', 'ASELS', 'EREGL', 'TUPRS'],
+          },
+          scanner6: {
+            preset: '6',
+            label: '6\'lı BIST30 Tarama Matrisi',
+            symbols: ['THYAO', 'GARAN', 'AKBNK', 'ASELS', 'EREGL', 'BIMAS'],
+          },
+        };
+
+        const tpl = symbolMatrix[templateId];
+        const nextPanes = prev.panes.map((pane, idx) =>
+          idx < tpl.symbols.length
+            ? { ...pane, symbol: tpl.symbols[idx], timeframe: TimeframeKey.D1, chartStyle: baseStyle }
+            : pane
+        );
+        showShortcutToast(`Şablon: ${tpl.label}`);
+        console.info(`[ÇOKLU_DÜZEN] Çalışma şablonu uygulandı: ${tpl.label}`);
+        return {
+          ...prev,
+          preset: tpl.preset,
+          activePaneIndex: 0,
+          syncSymbol: false,
+          syncTimeframe: true,
+          colSplit: MULTICHART_SPLIT_LIMITS.DEFAULT,
+          rowSplit: MULTICHART_SPLIT_LIMITS.DEFAULT,
+          panes: nextPanes,
+        };
+      });
+    },
+    [showShortcutToast]
+  );
+
+  const handleResetSplits = useCallback(() => {
+    setMultiChart((prev) => ({
+      ...prev,
+      colSplit: MULTICHART_SPLIT_LIMITS.DEFAULT,
+      rowSplit: MULTICHART_SPLIT_LIMITS.DEFAULT,
+    }));
+    showShortcutToast('Panel boyutları %50 / %50 eşitlendi');
+  }, [showShortcutToast]);
+
+  const handleMaximizePane = useCallback(
+    (paneIndex: number) => {
+      setExternalHoverTimestamp(null);
+      setMultiChart((prev) => ({ ...prev, activePaneIndex: paneIndex }));
+      setIsPaneMaximized(true);
+      showShortcutToast(`Panel büyütüldü (${isMacPlatform ? '⌥Enter' : 'Alt+Enter'} ile geri dön)`);
+    },
+    [isMacPlatform, showShortcutToast]
+  );
+
+  const handleToggleSyncSymbol = useCallback(() => {
+    setMultiChart((prev) => {
+      const nextSync = !prev.syncSymbol;
+      const activeSym = prev.panes[prev.activePaneIndex]?.symbol ?? prev.panes[0].symbol;
+      showShortcutToast(`Sembol Eşitleme: ${nextSync ? 'Açık' : 'Kapalı'}`);
+      return {
+        ...prev,
+        syncSymbol: nextSync,
+        panes: nextSync ? prev.panes.map((p) => ({ ...p, symbol: activeSym })) : prev.panes,
+      };
+    });
+  }, [showShortcutToast]);
+
+  const handleToggleSyncTimeframe = useCallback(() => {
+    setMultiChart((prev) => {
+      const nextSync = !prev.syncTimeframe;
+      const activeTf = prev.panes[prev.activePaneIndex]?.timeframe ?? prev.panes[0].timeframe;
+      showShortcutToast(`Zaman Dilimi Eşitleme: ${nextSync ? 'Açık' : 'Kapalı'}`);
+      return {
+        ...prev,
+        syncTimeframe: nextSync,
+        panes: nextSync ? prev.panes.map((p) => ({ ...p, timeframe: activeTf })) : prev.panes,
+      };
+    });
+  }, [showShortcutToast]);
+
+  const handleToggleSyncCrosshair = useCallback(() => {
+    setMultiChart((prev) => {
+      const nextSync = !prev.syncCrosshair;
+      if (!nextSync) setExternalHoverTimestamp(null);
+      showShortcutToast(`Artı İşareti Eşitleme: ${nextSync ? 'Açık' : 'Kapalı'}`);
+      return { ...prev, syncCrosshair: nextSync };
+    });
+  }, [showShortcutToast]);
+
+  const handleToggleSyncTimeRange = useCallback(() => {
+    setMultiChart((prev) => {
+      const nextSync = !prev.syncTimeRange;
+      if (!nextSync) setSyncedTimeRange(null);
+      showShortcutToast(`Tarih Aralığı Eşitleme: ${nextSync ? 'Açık' : 'Kapalı'}`);
+      return { ...prev, syncTimeRange: nextSync };
+    });
+  }, [showShortcutToast]);
+
+  const handlePublishSecondaryTimeRange = useCallback(
+    (paneIndex: number, rightTimestamp: number, visibleSpanSec: number) => {
+      if (!multiChart.syncTimeRange) return;
+      syncTimeRangeNonceRef.current += 1;
+      setSyncedTimeRange({
+        sourcePaneIndex: paneIndex,
+        rightTimestamp,
+        visibleSpanSec,
+        nonce: syncTimeRangeNonceRef.current,
+      });
+    },
+    [multiChart.syncTimeRange]
+  );
+
+  /** Sürüklenebilir çoklu panel bölücü çizgisi (Yatay / Dikey / 4 Yönlü Merkez) */
+  const handleStartSplitterDrag = useCallback(
+    (axis: 'col' | 'row' | 'both', e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const gridEl = multiGridRef.current;
+      if (!gridEl) return;
+
+      setActiveSplitterAxis(axis);
+      const prevCursor = document.body.style.cursor;
+      const prevUserSelect = document.body.style.userSelect;
+      document.body.style.cursor =
+        axis === 'col' ? 'col-resize' : axis === 'row' ? 'row-resize' : 'move';
+      document.body.style.userSelect = 'none';
+
+      const handleMouseMove = (moveEvent: MouseEvent) => {
+        const rect = gridEl.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+
+        const nextCol =
+          axis === 'col' || axis === 'both'
+            ? Math.max(
+                MULTICHART_SPLIT_LIMITS.MIN,
+                Math.min(
+                  MULTICHART_SPLIT_LIMITS.MAX,
+                  (moveEvent.clientX - rect.left) / rect.width
+                )
+              )
+            : null;
+
+        const nextRow =
+          axis === 'row' || axis === 'both'
+            ? Math.max(
+                MULTICHART_SPLIT_LIMITS.MIN,
+                Math.min(
+                  MULTICHART_SPLIT_LIMITS.MAX,
+                  (moveEvent.clientY - rect.top) / rect.height
+                )
+              )
+            : null;
+
+        setMultiChart((prev) => ({
+          ...prev,
+          colSplit: nextCol ?? prev.colSplit,
+          rowSplit: nextRow ?? prev.rowSplit,
+        }));
+      };
+
+      const handleMouseUp = () => {
+        setActiveSplitterAxis(null);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevUserSelect;
+        window.removeEventListener('mousemove', handleMouseMove);
+        window.removeEventListener('mouseup', handleMouseUp);
+      };
+
+      window.addEventListener('mousemove', handleMouseMove);
+      window.addEventListener('mouseup', handleMouseUp);
+    },
+    []
+  );
+
+  const handleToggleCollapseCategory = useCallback((categoryId: string) => {
+    setWatchlistCategories((prev) =>
+      prev.map((cat) => (cat.id === categoryId ? { ...cat, collapsed: !cat.collapsed } : cat))
+    );
+  }, []);
+
+  const handleCreateCategory = useCallback(
+    (name: string, color: string) => {
+      const id = `cat_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const created: WatchlistCategory = {
+        id,
+        name: name.trim(),
+        color,
+        collapsed: false,
+        symbols: [],
+      };
+      setWatchlistCategories((prev) => [...prev, created]);
+      setActiveCategoryId(id);
+      showShortcutToast(`"${created.name}" kategorisi oluşturuldu`);
+    },
+    [showShortcutToast]
+  );
+
+  const handleRenameCategory = useCallback((categoryId: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    setWatchlistCategories((prev) =>
+      prev.map((cat) => (cat.id === categoryId ? { ...cat, name: trimmed } : cat))
+    );
+  }, []);
+
+  const handleDeleteCategory = useCallback(
+    (categoryId: string) => {
+      setWatchlistCategories((prev) => {
+        if (prev.length <= 1) return prev;
+        const next = prev.filter((cat) => cat.id !== categoryId);
+        if (activeCategoryId === categoryId && next[0]) {
+          setActiveCategoryId(next[0].id);
+        }
+        return next;
+      });
+    },
+    [activeCategoryId]
+  );
+
+  const handleAddSymbolToCategory = useCallback(
+    (rawTicker: string, categoryId: string) => {
+      const clean = sanitizeBistSymbol(rawTicker);
+      setWatchlistCategories((prev) =>
+        prev.map((cat) => {
+          if (cat.id !== categoryId) return cat;
+          if (cat.symbols.includes(clean)) return { ...cat, collapsed: false };
+          return { ...cat, collapsed: false, symbols: [...cat.symbols, clean] };
+        })
+      );
+      setActiveCategoryId(categoryId);
+      setSymbol(clean);
+    },
+    []
+  );
+
+  const handleRemoveSymbolFromCategory = useCallback((ticker: string, categoryId: string) => {
+    setWatchlistCategories((prev) =>
+      prev.map((cat) =>
+        cat.id === categoryId
+          ? { ...cat, symbols: cat.symbols.filter((s) => s !== ticker) }
+          : cat
+      )
+    );
+  }, []);
+
+  const handleMoveSymbolCategory = useCallback(
+    (ticker: string, fromCategoryId: string, toCategoryId: string) => {
+      if (fromCategoryId === toCategoryId) return;
+      setWatchlistCategories((prev) =>
+        prev.map((cat) => {
+          if (cat.id === fromCategoryId) {
+            return { ...cat, symbols: cat.symbols.filter((s) => s !== ticker) };
+          }
+          if (cat.id === toCategoryId) {
+            const exists = cat.symbols.includes(ticker);
+            return {
+              ...cat,
+              collapsed: false,
+              symbols: exists ? cat.symbols : [...cat.symbols, ticker],
+            };
+          }
+          return cat;
+        })
+      );
+      const targetName =
+        watchlistCategories.find((c) => c.id === toCategoryId)?.name ?? 'Kategori';
+      showShortcutToast(`${ticker} → "${targetName}" kategorisine taşındı`);
+    },
+    [showShortcutToast, watchlistCategories]
+  );
+
+  // Alt+W / ⌥W hızlı izleme listesi ekleme akışı
+  const handleAltWQuickWatchlist = useCallback(() => {
+    setWatchlistOpen(true);
+    const targetCat =
+      watchlistCategories.find((c) => c.id === activeCategoryId) ?? watchlistCategories[0];
+    if (!targetCat) return;
+
+    if (!targetCat.symbols.includes(symbol)) {
+      setWatchlistCategories((prev) =>
+        prev.map((cat) =>
+          cat.id === targetCat.id
+            ? { ...cat, collapsed: false, symbols: [...cat.symbols, symbol] }
+            : cat
+        )
+      );
+      showShortcutToast(`${symbol} → "${targetCat.name}" listesine eklendi`);
+    } else {
+      setWatchlistAddTrigger((n) => n + 1);
+      showShortcutToast(`"${targetCat.name}" listesine hisse ekle`);
+    }
+  }, [activeCategoryId, showShortcutToast, symbol, watchlistCategories]);
+
+  // --- Alt Tarih Aralığı Hızlı Atlama (1G, 5G, 1A, 3A, 6A, 1Y, Tümü) ---
+  const handleApplyRangePreset = useCallback(
+    (preset: RangePreset) => {
+      if (preset.preferredTimeframe && preset.preferredTimeframe !== timeframe) {
+        setTimeframe(preset.preferredTimeframe);
+      }
+      const usableWidth = Math.max(200, layout.mainPane.width - 60);
+      const targetBars = Math.min(Math.max(15, preset.bars), Math.max(30, displayCandles.length));
+      const nextSpacing = Math.max(
+        CHART_LIMITS.MIN_CANDLE_SPACING,
+        Math.min(CHART_LIMITS.MAX_CANDLE_SPACING, usableWidth / targetBars)
+      );
+      setViewport((prev) => ({
+        ...prev,
+        candleSpacing: nextSpacing,
+        rightOffset: CHART_LIMITS.DEFAULT_RIGHT_OFFSET,
+        autoScale: true,
+      }));
+    },
+    [displayCandles.length, layout.mainPane.width, timeframe]
+  );
+
+  // --- TradingView Tarihe Git (⌥G / Alt+G) ---
+  const handleGoToTimestamp = useCallback(
+    (targetUnixSec: number, autoSwitchTimeframe: boolean) => {
+      if (displayCandles.length === 0) return;
+
+      // Seçili tarih mevcut gün içi zaman diliminin yüklenen aralığından eskiyse otomatik 1G/1H'ye geç
+      const firstLoaded = displayCandles[0].time;
+      if (autoSwitchTimeframe && !isReplaySliced && targetUnixSec < firstLoaded - 86400) {
+        const fiveYearsAgo = Math.floor(Date.now() / 1000) - 5 * 365 * 86400;
+        const targetTf = targetUnixSec < fiveYearsAgo ? TimeframeKey.W1 : TimeframeKey.D1;
+        if (timeframe !== targetTf) {
+          pendingGoToTimestampRef.current = targetUnixSec;
+          setTimeframe(targetTf);
+          showShortcutToast(`Hedef tarih için ${TIMEFRAME_SPECS[targetTf].label} grafiğine geçiliyor...`);
+          return;
+        }
+      }
+
+      const rawIdx = timestampToIndex(targetUnixSec, displayCandles, stepSeconds);
+      const targetIdx = Math.max(0, Math.min(displayCandles.length - 1, Math.round(rawIdx)));
+      const lastIdx = displayCandles.length - 1;
+      const plotW = layout.mainPane.width;
+
+      setViewport((prev) => {
+        const desiredOffset = (plotW * 0.5) / prev.candleSpacing - (lastIdx - targetIdx);
+        const clamped = clampRightOffset(desiredOffset, displayCandles.length, plotW, prev.candleSpacing);
+        return {
+          ...prev,
+          rightOffset: clamped,
+          autoScale: true,
+        };
+      });
+
+      flashHighlightedCandle(targetIdx);
+      const formatted = formatCandleTimestamp(displayCandles[targetIdx].time, timeframe, true);
+      showShortcutToast(`${formatted} tarihine gidildi`);
+      console.info(`[TARİHE_GİT] ${symbol} (${timeframe}) grafik odağı ${formatted} mumuna taşındı (#${targetIdx}).`);
+    },
+    [
+      displayCandles,
+      flashHighlightedCandle,
+      isReplaySliced,
+      layout.mainPane.width,
+      showShortcutToast,
+      stepSeconds,
+      symbol,
+      timeframe,
+    ]
+  );
+
+  const handleGoToRange = useCallback(
+    (startUnixSec: number, endUnixSec: number) => {
+      if (displayCandles.length === 0) return;
+
+      const startIdx = Math.max(
+        0,
+        Math.min(displayCandles.length - 1, Math.floor(timestampToIndex(startUnixSec, displayCandles, stepSeconds)))
+      );
+      const endIdx = Math.max(
+        startIdx,
+        Math.min(displayCandles.length - 1, Math.ceil(timestampToIndex(endUnixSec, displayCandles, stepSeconds)))
+      );
+
+      const plotW = Math.max(200, layout.mainPane.width);
+      const spanBars = Math.max(8, endIdx - startIdx + 4);
+      const nextSpacing = Math.max(
+        CHART_LIMITS.MIN_CANDLE_SPACING,
+        Math.min(CHART_LIMITS.MAX_CANDLE_SPACING, (plotW * 0.92) / spanBars)
+      );
+      const midIdx = (startIdx + endIdx) / 2;
+      const lastIdx = displayCandles.length - 1;
+      const desiredOffset = (plotW * 0.5) / nextSpacing - (lastIdx - midIdx);
+      const clampedOffset = clampRightOffset(desiredOffset, displayCandles.length, plotW, nextSpacing);
+
+      setViewport((prev) => ({
+        ...prev,
+        candleSpacing: nextSpacing,
+        rightOffset: clampedOffset,
+        autoScale: true,
+      }));
+
+      const fromLabel = formatCandleTimestamp(displayCandles[startIdx].time, timeframe, true);
+      const toLabel = formatCandleTimestamp(displayCandles[endIdx].time, timeframe, true);
+      showShortcutToast(`${fromLabel} – ${toLabel} aralığı görüntülendi`);
+    },
+    [displayCandles, layout.mainPane.width, showShortcutToast, stepSeconds, timeframe]
+  );
+
+  // --- Çubuk Tekrarı (Bar Replay) Motoru & İşleyicileri ---
+  const exitReplayMode = useCallback(
+    (silent = false) => {
+      setReplayPhase('off');
+      setReplayHoverIndex(null);
+      replayTargetTimeRef.current = null;
+      setViewport((prev) => ({
+        ...prev,
+        rightOffset: CHART_LIMITS.DEFAULT_RIGHT_OFFSET,
+        autoScale: true,
+      }));
+      if (!silent) {
+        showShortcutToast('Çubuk Tekrarı kapatıldı · Canlı grafiğe dönüldü');
+        console.info(`[TEKRAR_MODU] ${symbol} (${timeframe}) Çubuk Tekrarı sonlandırıldı.`);
+      }
+    },
+    [showShortcutToast, symbol, timeframe]
+  );
+
+  const handleCommitReplayCut = useCallback(
+    (rawIdx: number) => {
+      if (candles.length === 0) return;
+      const minIdx = Math.min(REPLAY_MIN_VISIBLE_BARS, Math.max(0, candles.length - 1));
+      const maxIdx =
+        candles.length > minIdx + 1 ? candles.length - 2 : Math.max(0, candles.length - 1);
+      const safeIdx = Math.max(minIdx, Math.min(maxIdx, Math.round(rawIdx)));
+
+      setReplayIndex(safeIdx);
+      replayTargetTimeRef.current = candles[safeIdx].time;
+      setReplayPhase('ready');
+      setReplayHoverIndex(null);
+      setCursorStyle('crosshair');
+      setViewport((prev) => ({
+        ...prev,
+        rightOffset: CHART_LIMITS.DEFAULT_RIGHT_OFFSET + 6,
+        autoScale: true,
+      }));
+
+      const cutDate = formatCandleTimestamp(candles[safeIdx].time, timeframe, true);
+      showShortcutToast(`Çubuk Tekrarı: ${cutDate} başlangıç seçildi`);
+      console.info(
+        `[TEKRAR_MODU] ${symbol} (${timeframe}) kesim noktası belirlendi: ${cutDate} (#${safeIdx + 1}/${candles.length}).`
+      );
+    },
+    [candles, showShortcutToast, symbol, timeframe]
+  );
+
+  const handleStartReplaySelecting = useCallback(() => {
+    if (candles.length <= REPLAY_MIN_VISIBLE_BARS + 1) {
+      showShortcutToast('Çubuk Tekrarı için yeterli geçmiş mum bulunamadı');
+      return;
+    }
+    interactionRef.current = { kind: 'idle' };
+    setDraftDrawing(null);
+    setMeasureOverlay(null);
+    setActiveTool(DrawingToolType.SELECT);
+    setReplayPhase('selecting');
+    setReplayHoverIndex(null);
+
+    // Önceki kesim tarihine yakın konuma odaklanarak kullanıcıya görsel süreklilik sağla
+    if (replayTargetTimeRef.current !== null) {
+      const targetIdx = Math.max(
+        0,
+        Math.min(
+          candles.length - 1,
+          Math.round(timestampToIndex(replayTargetTimeRef.current, candles, stepSeconds))
+        )
+      );
+      const lastIdx = candles.length - 1;
+      const plotW = layout.mainPane.width;
+      setViewport((prev) => {
+        const desiredOffset = (plotW * 0.5) / prev.candleSpacing - (lastIdx - targetIdx);
+        return {
+          ...prev,
+          rightOffset: clampRightOffset(desiredOffset, candles.length, plotW, prev.candleSpacing),
+          autoScale: true,
+        };
+      });
+    }
+    showShortcutToast('Çubuk Tekrarı: Grafikte başlangıç mumuna tıklayın');
+  }, [candles, layout.mainPane.width, showShortcutToast, stepSeconds]);
+
+  const handleToggleReplayMode = useCallback(() => {
+    if (replayPhase === 'off') {
+      handleStartReplaySelecting();
+    } else {
+      exitReplayMode();
+    }
+  }, [exitReplayMode, handleStartReplaySelecting, replayPhase]);
+
+  const handleReplayStepForward = useCallback(() => {
+    if (candles.length === 0) return;
+    const maxIdx = candles.length - 1;
+    setReplayIndex((prev) => {
+      if (prev >= maxIdx) {
+        setReplayPhase('ready');
+        showShortcutToast('Çubuk Tekrarı son muma ulaştı');
+        return maxIdx;
+      }
+      const next = prev + 1;
+      replayTargetTimeRef.current = candles[next].time;
+      if (next >= maxIdx) {
+        setReplayPhase('ready');
+        showShortcutToast('Çubuk Tekrarı son muma ulaştı');
+      }
+      return next;
+    });
+  }, [candles, showShortcutToast]);
+
+  const handleReplayStepBack = useCallback(() => {
+    if (candles.length === 0) return;
+    const minIdx = Math.min(REPLAY_MIN_VISIBLE_BARS, Math.max(0, candles.length - 1));
+    setReplayPhase('ready');
+    setReplayIndex((prev) => {
+      const next = Math.max(minIdx, prev - 1);
+      replayTargetTimeRef.current = candles[next]?.time ?? null;
+      return next;
+    });
+  }, [candles]);
+
+  const handleReplayTogglePlay = useCallback(() => {
+    if (candles.length === 0) return;
+    if (replayPhase === 'playing') {
+      setReplayPhase('ready');
+      return;
+    }
+    if (replayIndex >= candles.length - 1) {
+      showShortcutToast('Son mumdasınız — yeni başlangıç mumu seçin');
+      return;
+    }
+    setReplayPhase('playing');
+  }, [candles.length, replayIndex, replayPhase, showShortcutToast]);
+
+  const handleReplayScrub = useCallback(
+    (targetIdx: number) => {
+      if (candles.length === 0) return;
+      const minIdx = Math.min(REPLAY_MIN_VISIBLE_BARS, Math.max(0, candles.length - 1));
+      const maxIdx = candles.length - 1;
+      const safeIdx = Math.max(minIdx, Math.min(maxIdx, Math.round(targetIdx)));
+      setReplayIndex(safeIdx);
+      replayTargetTimeRef.current = candles[safeIdx].time;
+      if (safeIdx >= maxIdx && replayPhase === 'playing') {
+        setReplayPhase('ready');
+      }
+    },
+    [candles, replayPhase]
+  );
+
+  const handleReplayRandom = useCallback(() => {
+    if (candles.length <= REPLAY_MIN_VISIBLE_BARS + 2) return;
+    const low = Math.max(REPLAY_MIN_VISIBLE_BARS, Math.floor(candles.length * 0.15));
+    const high = Math.max(low + 1, Math.floor(candles.length * 0.75));
+    const randomIdx = low + Math.floor(Math.random() * (high - low + 1));
+    handleCommitReplayCut(randomIdx);
+  }, [candles.length, handleCommitReplayCut]);
+
+  // Çubuk Tekrarı otomatik oynatma zamanlayıcısı
+  useEffect(() => {
+    if (replayPhase !== 'playing' || candles.length === 0) return;
+    const speedOpt =
+      REPLAY_SPEED_OPTIONS.find((opt) => opt.multiplier === replaySpeed) ?? REPLAY_SPEED_OPTIONS[1];
+    const maxIdx = candles.length - 1;
+
+    const timerId = window.setInterval(() => {
+      setReplayIndex((prev) => {
+        if (prev >= maxIdx) {
+          setReplayPhase('ready');
+          return maxIdx;
+        }
+        const next = prev + 1;
+        replayTargetTimeRef.current = candles[next]?.time ?? null;
+        if (next >= maxIdx) {
+          setReplayPhase('ready');
+          showShortcutToast('Çubuk Tekrarı son muma ulaştı');
+        }
+        return next;
+      });
+    }, speedOpt.intervalMs);
+
+    return () => window.clearInterval(timerId);
+  }, [candles, replayPhase, replaySpeed, showShortcutToast]);
+
+  // --- Seçili Çizim İşlemleri ---
+  const updateSelectedDrawing = useCallback(
+    (patch: Partial<Pick<DrawingObject, 'color' | 'lineWidth' | 'lineStyle'>>) => {
+      if (!selectedDrawingId) return;
+      commitDrawings((prev) =>
+        prev.map((d) => (d.id === selectedDrawingId ? ({ ...d, ...patch } as DrawingObject) : d))
+      );
+    },
+    [commitDrawings, selectedDrawingId]
+  );
+
+  const cloneDrawingById = useCallback(
+    (targetId: string) => {
+      const found = projectedDrawings.find((d) => d.id === targetId);
+      if (!found) return;
+      const { minPrice, maxPrice } = computeVisiblePriceRange(
+        displayCandles,
+        viewport,
+        layout.mainPane.width
+      );
+      const priceNudge = (maxPrice - minPrice) * 0.03;
+      const moved = stampDrawingTimestamps(
+        translateDrawing(found, 4, priceNudge),
+        displayCandles,
+        stepSeconds
+      );
+      const cloned: DrawingObject = { ...moved, id: createUniqueId() };
+      commitDrawings((prev) => [...prev, cloned]);
+      setSelectedDrawingId(cloned.id);
+    },
+    [commitDrawings, displayCandles, layout.mainPane.width, projectedDrawings, stepSeconds, viewport]
+  );
+
+  const deleteDrawingById = useCallback(
+    (targetId: string) => {
+      commitDrawings((prev) => prev.filter((d) => d.id !== targetId));
+      if (selectedDrawingId === targetId) setSelectedDrawingId(null);
+    },
+    [commitDrawings, selectedDrawingId]
+  );
+
+  const reorderDrawing = useCallback(
+    (targetId: string, direction: 'front' | 'back') => {
+      commitDrawings((prev) => {
+        const target = prev.find((d) => d.id === targetId);
+        if (!target) return prev;
+        const rest = prev.filter((d) => d.id !== targetId);
+        return direction === 'front' ? [...rest, target] : [target, ...rest];
+      });
+    },
+    [commitDrawings]
+  );
+
+  const handleClearAllDrawings = useCallback(() => {
+    commitDrawings(() => []);
+    setSelectedDrawingId(null);
+    setDraftDrawing(null);
+    setClearConfirmOpen(false);
+    console.info(`[ÇİZİM] ${symbol} hissesindeki tüm çizimler temizlendi.`);
+  }, [commitDrawings, symbol]);
+
+  // --- 7. GERÇEK TRADINGVIEW & macOS UYUMLU KLAVYE KISAYOLLARI ---
+  // Mimar Notu:
+  // 1) Fare hareketinde (60fps) dinleyicinin sökülüp takılmaması için sık değişen durumlar ref'te tutulur.
+  // 2) macOS'ta Option (⌥) + harf tuşları Türkçe Q/F ve US klavyelerde farklı Unicode karakterler (†, ₺, ˙, √, ƒ, ç, ®, ¬)
+  //    üretebilir veya işletim sistemi/tarayıcı tarafından yakalanabilir. Bu nedenle hem fiziksel e.code, hem yerelleştirilmiş
+  //    e.key + macOS Option çıktıları, hem de sıfır çakışmalı tek tuş (1–9 / 0) ve Shift+Harf kısayolları birlikte desteklenir.
+
+  const textModalDrawing = useMemo(
+    () => (textModalDrawingId ? drawings.find((d) => d.id === textModalDrawingId) ?? null : null),
+    [drawings, textModalDrawingId]
+  );
+
+  const openQuickTextForDrawing = useCallback(
+    (drawing: DrawingObject, initialTypedChar?: string) => {
+      if (displayCandles.length === 0) return;
+      const { minPrice, maxPrice } = computeVisiblePriceRange(
+        displayCandles,
+        viewport,
+        layout.mainPane.width
+      );
+      const pos = getDrawingLabelAnchorScreenPos(
+        drawing,
+        displayCandles.length,
+        viewport,
+        layout,
+        minPrice,
+        maxPrice
+      );
+      const existingText =
+        drawing.type === DrawingToolType.TEXT ? drawing.text : drawing.label?.text ?? '';
+      setSelectedDrawingId(drawing.id);
+      setQuickTextEditor({
+        drawingId: drawing.id,
+        value:
+          initialTypedChar !== undefined
+            ? existingText
+              ? `${existingText}${initialTypedChar}`
+              : initialTypedChar
+            : existingText,
+        screenX: pos.x,
+        screenY: pos.y,
+      });
+    },
+    [displayCandles, layout, viewport]
+  );
+
+  const handleSaveDrawingLabel = useCallback(
+    (drawingId: string, label: DrawingLabel | undefined) => {
+      commitDrawings((prev) =>
+        prev.map((d) => {
+          if (d.id !== drawingId) return d;
+          if (label === undefined) {
+            const { label: _removed, ...rest } = d;
+            return rest as DrawingObject;
+          }
+          return { ...d, label } as DrawingObject;
+        })
+      );
+    },
+    [commitDrawings]
+  );
+
+  const handleSaveTextDrawing = useCallback(
+    (
+      drawingId: string,
+      payload: {
+        readonly text: string;
+        readonly color: string;
+        readonly fontSize: number;
+        readonly bold: boolean;
+        readonly italic: boolean;
+      }
+    ) => {
+      commitDrawings((prev) =>
+        prev.map((d) =>
+          d.id === drawingId && d.type === DrawingToolType.TEXT
+            ? {
+                ...d,
+                text: payload.text,
+                color: payload.color,
+                fontSize: payload.fontSize,
+                bold: payload.bold,
+                italic: payload.italic,
+              }
+            : d
+        )
+      );
+    },
+    [commitDrawings]
+  );
+
+  const commitQuickTextEditor = useCallback(() => {
+    if (!quickTextEditor) return;
+    const target = drawings.find((d) => d.id === quickTextEditor.drawingId);
+    if (!target) {
+      setQuickTextEditor(null);
+      return;
+    }
+    const trimmed = quickTextEditor.value.trim();
+    if (target.type === DrawingToolType.TEXT) {
+      if (trimmed) {
+        commitDrawings((prev) =>
+          prev.map((d) =>
+            d.id === target.id && d.type === DrawingToolType.TEXT ? { ...d, text: trimmed } : d
+          )
+        );
+      }
+    } else if (!trimmed) {
+      handleSaveDrawingLabel(target.id, undefined);
+    } else {
+      const prevLabel = target.label;
+      handleSaveDrawingLabel(target.id, {
+        text: trimmed,
+        color: prevLabel?.color ?? '#f0f3fa',
+        fontSize: prevLabel?.fontSize ?? 14,
+        bold: prevLabel?.bold ?? false,
+        italic: prevLabel?.italic ?? false,
+        vAlign:
+          prevLabel?.vAlign ??
+          (target.type === DrawingToolType.RECTANGLE ? 'middle' : 'top'),
+        hAlign: prevLabel?.hAlign ?? 'center',
+      });
+    }
+    setQuickTextEditor(null);
+    canvasRef.current?.focus({ preventScroll: true });
+  }, [commitDrawings, drawings, handleSaveDrawingLabel, quickTextEditor]);
+
+  const shortcutStateRef = useRef({
+    candles: displayCandles,
+    clipboardDrawing,
+    crosshair,
+    drawingsLocked,
+    layoutWidth: layout.mainPane.width,
+    openQuickTextForDrawing,
+    replayPhase,
+    selectedDrawing,
+    selectedDrawingId,
+    stepSeconds,
+    viewport,
+  });
+  shortcutStateRef.current = {
+    candles: displayCandles,
+    clipboardDrawing,
+    crosshair,
+    drawingsLocked,
+    layoutWidth: layout.mainPane.width,
+    openQuickTextForDrawing,
+    replayPhase,
+    selectedDrawing,
+    selectedDrawingId,
+    stepSeconds,
+    viewport,
+  };
+
+  useEffect(() => {
+    const matchesShortcutKey = (
+      e: KeyboardEvent,
+      code: string,
+      latinChar: string,
+      macOptionChars: ReadonlyArray<string>
+    ): boolean => {
+      const lower = e.key.toLowerCase();
+      return e.code === code || lower === latinChar || macOptionChars.includes(e.key);
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable);
+
+      if (isTyping) {
+        if (e.key === 'Escape') {
+          setStockMenuOpen(false);
+          setTextEditor(null);
+          setQuickTextEditor(null);
+          setTextModalDrawingId(null);
+          canvasRef.current?.focus({ preventScroll: true });
+        }
+        return;
+      }
+
+      const st = shortcutStateRef.current;
+      const code = e.code;
+      const lowerKey = e.key.toLowerCase();
+      const isAltGraph = typeof e.getModifierState === 'function' && e.getModifierState('AltGraph');
+      const isCtrlOrCmd = (e.ctrlKey || e.metaKey) && !isAltGraph;
+      const isAltOrShiftShortcut =
+        (e.altKey && !e.metaKey && (!e.ctrlKey || isAltGraph)) ||
+        (e.shiftKey && !isCtrlOrCmd && !e.altKey);
+
+      const activateTool = (tool: DrawingToolType, label: string) => {
+        interactionRef.current = { kind: 'idle' };
+        setDraftDrawing(null);
+        setActiveTool(tool);
+        showShortcutToast(label);
+      };
+
+      const placeOrSelectHorizontal = (hint: string) => {
+        if (st.crosshair.visible && st.crosshair.hoveredPrice !== null) {
+          const price = Math.max(0.01, st.crosshair.hoveredPrice);
+          const hLine: DrawingObject = {
+            id: createUniqueId(),
+            type: DrawingToolType.HORIZONTAL,
+            price,
+            color: DEFAULT_TOOL_COLOR[DrawingToolType.HORIZONTAL],
+            lineWidth: 2,
+            lineStyle: LineStyle.SOLID,
+          };
+          commitDrawings((prev) => [...prev, hLine]);
+          setSelectedDrawingId(hLine.id);
+          showShortcutToast(`Yatay Çizgi Eklendi · ₺${formatTryPrice(price)} (${hint})`);
+        } else {
+          activateTool(DrawingToolType.HORIZONTAL, `Yatay Çizgi Aracı (${hint})`);
+        }
+      };
+
+      const placeOrSelectVertical = (hint: string) => {
+        if (st.crosshair.visible && st.crosshair.hoveredIndex !== null) {
+          const vLine: DrawingObject = stampDrawingTimestamps(
+            {
+              id: createUniqueId(),
+              type: DrawingToolType.VERTICAL,
+              index: st.crosshair.hoveredIndex,
+              color: DEFAULT_TOOL_COLOR[DrawingToolType.VERTICAL],
+              lineWidth: 1,
+              lineStyle: LineStyle.DASHED,
+            },
+            st.candles,
+            st.stepSeconds
+          );
+          commitDrawings((prev) => [...prev, vLine]);
+          setSelectedDrawingId(vLine.id);
+          showShortcutToast(`Dikey Çizgi Eklendi (${hint})`);
+        } else {
+          activateTool(DrawingToolType.VERTICAL, `Dikey Çizgi Aracı (${hint})`);
+        }
+      };
+
+      // 0) Kaydet (⌘S / Ctrl+S)
+      if (isCtrlOrCmd && !e.altKey && !e.shiftKey && (code === 'KeyS' || lowerKey === 's')) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleManualSave();
+        return;
+      }
+
+      // 1) Undo / Redo (⌘Z / Ctrl+Z / ⌘⇧Z / Ctrl+Y)
+      if (isCtrlOrCmd && !e.altKey && (code === 'KeyZ' || lowerKey === 'z') && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleUndo();
+        showShortcutToast(`Geri Alındı (${cmdLabel}Z)`);
+        return;
+      }
+      if (
+        isCtrlOrCmd &&
+        !e.altKey &&
+        (code === 'KeyY' || lowerKey === 'y' || ((code === 'KeyZ' || lowerKey === 'z') && e.shiftKey))
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleRedo();
+        showShortcutToast(`İleri Alındı (${isMacPlatform ? '⌘⇧Z' : 'Ctrl+Y'})`);
+        return;
+      }
+
+      // 2) Kopyala / Yapıştır (⌘C / ⌘V / Ctrl+C / Ctrl+V)
+      if (isCtrlOrCmd && !e.altKey && (code === 'KeyC' || lowerKey === 'c') && st.selectedDrawing) {
+        e.preventDefault();
+        e.stopPropagation();
+        setClipboardDrawing(st.selectedDrawing);
+        showShortcutToast(`Çizim Kopyalandı (${cmdLabel}C)`);
+        return;
+      }
+      if (isCtrlOrCmd && !e.altKey && (code === 'KeyV' || lowerKey === 'v') && st.clipboardDrawing) {
+        e.preventDefault();
+        e.stopPropagation();
+        const { minPrice, maxPrice } = computeVisiblePriceRange(
+          st.candles,
+          st.viewport,
+          st.layoutWidth
+        );
+        const moved = stampDrawingTimestamps(
+          translateDrawing(st.clipboardDrawing, 4, (maxPrice - minPrice) * 0.025),
+          st.candles,
+          st.stepSeconds
+        );
+        const pasted: DrawingObject = { ...moved, id: createUniqueId() };
+        commitDrawings((prev) => [...prev, pasted]);
+        setSelectedDrawingId(pasted.id);
+        showShortcutToast(`Çizim Yapıştırıldı (${cmdLabel}V)`);
+        return;
+      }
+
+      // 3) Sıfır Çakışmalı Tek Tuş Çizim Araçları (1–9 ve 0 — macOS / Türkçe Q & F tam uyumlu)
+      if (!isCtrlOrCmd && !e.altKey && !e.shiftKey) {
+        if (e.key === '1' || code === 'Digit1') {
+          e.preventDefault();
+          activateTool(DrawingToolType.SELECT, 'İmleç / Seçim Modu (1)');
+          return;
+        }
+        if (e.key === '2' || code === 'Digit2') {
+          e.preventDefault();
+          activateTool(DrawingToolType.TRENDLINE, 'Trend Çizgisi (2)');
+          return;
+        }
+        if (e.key === '3' || code === 'Digit3') {
+          e.preventDefault();
+          activateTool(DrawingToolType.RAY, 'Trend Işını (3)');
+          return;
+        }
+        if (e.key === '4' || code === 'Digit4') {
+          e.preventDefault();
+          placeOrSelectHorizontal('4');
+          return;
+        }
+        if (e.key === '5' || code === 'Digit5') {
+          e.preventDefault();
+          placeOrSelectVertical('5');
+          return;
+        }
+        if (e.key === '6' || code === 'Digit6') {
+          e.preventDefault();
+          activateTool(DrawingToolType.CHANNEL, 'Paralel Kanal (6)');
+          return;
+        }
+        if (e.key === '7' || code === 'Digit7') {
+          e.preventDefault();
+          activateTool(DrawingToolType.FIBONACCI, 'Fibonacci Düzeltmesi (7)');
+          return;
+        }
+        if (e.key === '8' || code === 'Digit8') {
+          e.preventDefault();
+          activateTool(DrawingToolType.RECTANGLE, 'Dikdörtgen / Arz-Talep (8)');
+          return;
+        }
+        if (e.key === '9' || code === 'Digit9') {
+          e.preventDefault();
+          activateTool(DrawingToolType.BRUSH, 'Fırça / Serbest Çizim (9)');
+          return;
+        }
+        if (e.key === '0' || code === 'Digit0') {
+          e.preventDefault();
+          activateTool(DrawingToolType.MEASURE, 'Ölçüm Cetveli (0)');
+          return;
+        }
+      }
+
+      // 3.5) Alt + Shift + R (macOS ⌥⇧R): Dikdörtgen / Arz-Talep Kutusu (Alt+R sıfırlamasından önce yakalanır)
+      if (
+        e.altKey &&
+        e.shiftKey &&
+        !e.metaKey &&
+        (!e.ctrlKey || isAltGraph) &&
+        matchesShortcutKey(e, 'KeyR', 'r', ['‰', '®', 'Â', 'Ř'])
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        activateTool(
+          DrawingToolType.RECTANGLE,
+          `Dikdörtgen / Arz-Talep (8 · ${isMacPlatform ? '⌥⇧R' : 'Alt+Shift+R'})`
+        );
+        return;
+      }
+
+      // 4) TradingView Option/Alt + Tuş ve Shift + Tuş Kısayolları (Türkçe Q, Türkçe F ve US uyumlu)
+      if (isAltOrShiftShortcut) {
+        if (matchesShortcutKey(e, 'KeyT', 't', ['†', '₺', 'Ť'])) {
+          e.preventDefault();
+          e.stopPropagation();
+          activateTool(DrawingToolType.TRENDLINE, `Trend Çizgisi (${altLabel}T)`);
+          return;
+        }
+        if (matchesShortcutKey(e, 'KeyH', 'h', ['˙', 'ĥ', 'Ó'])) {
+          e.preventDefault();
+          e.stopPropagation();
+          placeOrSelectHorizontal(`${altLabel}H`);
+          return;
+        }
+        if (matchesShortcutKey(e, 'KeyV', 'v', ['√', '◊'])) {
+          e.preventDefault();
+          e.stopPropagation();
+          placeOrSelectVertical(`${altLabel}V`);
+          return;
+        }
+        if (matchesShortcutKey(e, 'KeyF', 'f', ['ƒ', 'Ï'])) {
+          e.preventDefault();
+          e.stopPropagation();
+          activateTool(DrawingToolType.FIBONACCI, `Fibonacci Düzeltmesi (${altLabel}F)`);
+          return;
+        }
+        if (matchesShortcutKey(e, 'KeyC', 'c', ['ç', 'Ç'])) {
+          e.preventDefault();
+          e.stopPropagation();
+          activateTool(DrawingToolType.SELECT, `İmleç / Seçim Modu (${altLabel}C)`);
+          return;
+        }
+        if (matchesShortcutKey(e, 'KeyP', 'p', ['π', '∏'])) {
+          e.preventDefault();
+          e.stopPropagation();
+          activateTool(DrawingToolType.CHANNEL, 'Paralel Kanal (Shift+P)');
+          return;
+        }
+        if (matchesShortcutKey(e, 'KeyB', 'b', ['∫', 'ı'])) {
+          e.preventDefault();
+          e.stopPropagation();
+          activateTool(DrawingToolType.BRUSH, 'Fırça Aracı (Shift+B)');
+          return;
+        }
+        if (!(e.altKey && e.shiftKey) && matchesShortcutKey(e, 'KeyR', 'r', ['®', '‰'])) {
+          e.preventDefault();
+          e.stopPropagation();
+          setViewport((prev) => ({
+            ...INITIAL_VIEWPORT,
+            logScale: prev.logScale,
+            percentScale: prev.percentScale,
+          }));
+          showShortcutToast(`Grafik Görünümü Sıfırlandı (${altLabel}R)`);
+          return;
+        }
+        if (matchesShortcutKey(e, 'KeyG', 'g', ['©', 'ğ', 'Ğ', '˝'])) {
+          e.preventDefault();
+          e.stopPropagation();
+          setGoToDateOpen(true);
+          return;
+        }
+        if (matchesShortcutKey(e, 'KeyW', 'w', ['∑', '„', '‚'])) {
+          e.preventDefault();
+          e.stopPropagation();
+          handleAltWQuickWatchlist();
+          return;
+        }
+        if (matchesShortcutKey(e, 'KeyL', 'l', ['¬', 'Ò'])) {
+          e.preventDefault();
+          e.stopPropagation();
+          setViewport((prev) => {
+            const nextLog = !prev.logScale;
+            showShortcutToast(`Logaritmik Ölçek: ${nextLog ? 'Açık' : 'Kapalı'} (${altLabel}L)`);
+            return { ...prev, logScale: nextLog };
+          });
+          return;
+        }
+        if (e.altKey && !e.shiftKey && e.key === 'Enter' && visiblePaneCount > 1) {
+          e.preventDefault();
+          e.stopPropagation();
+          setIsPaneMaximized((prev) => {
+            const next = !prev;
+            showShortcutToast(next ? 'Aktif panel büyütüldü' : 'Çoklu grafik düzenine dönüldü');
+            return next;
+          });
+          return;
+        }
+        // Alt+1 .. Alt+6 (⌥1 .. ⌥6): Çoklu grafik panelleri arasında doğrudan geçiş
+        if (
+          e.altKey &&
+          !isCtrlOrCmd &&
+          !e.shiftKey &&
+          visiblePaneCount > 1 &&
+          /^Digit[1-6]$/.test(code)
+        ) {
+          const targetIdx = Number(code.replace('Digit', '')) - 1;
+          if (targetIdx >= 0 && targetIdx < visiblePaneCount) {
+            e.preventDefault();
+            e.stopPropagation();
+            setIsPaneMaximized(false);
+            handleActivatePane(targetIdx);
+            showShortcutToast(`Panel ${targetIdx + 1} aktif (${altLabel}${targetIdx + 1})`);
+            return;
+          }
+        }
+        // Alt+P (⌥P): Pine Script v5 Editörünü Aç / Kapat
+        if (e.altKey && !isCtrlOrCmd && !e.shiftKey && matchesShortcutKey(e, 'KeyP', 'p', ['π', '∏'])) {
+          e.preventDefault();
+          e.stopPropagation();
+          setPineEditorOpen((prev) => {
+            const next = !prev;
+            showShortcutToast(`Pine Editör ${next ? 'açıldı' : 'kapatıldı'} (${altLabel}P)`);
+            return next;
+          });
+          return;
+        }
+      }
+
+      // 5) Silme (Delete / Backspace)
+      if ((e.key === 'Delete' || e.key === 'Backspace') && st.selectedDrawingId && !st.drawingsLocked) {
+        e.preventDefault();
+        e.stopPropagation();
+        deleteDrawingById(st.selectedDrawingId);
+        showShortcutToast('Çizim Silindi (Delete)');
+        return;
+      }
+
+      // 5.5) Seçili çizim üzerinde Enter ile Hızlı Metin aç (TradingView akışı)
+      if (e.key === 'Enter' && !isCtrlOrCmd && !e.altKey && st.selectedDrawing && !st.drawingsLocked) {
+        e.preventDefault();
+        e.stopPropagation();
+        st.openQuickTextForDrawing(st.selectedDrawing);
+        return;
+      }
+
+      // 5.8) Çubuk Tekrarı Kısayolları (Boşluk: Oynat/Duraklat · Shift+→ / Shift+←: 1 Mum İleri/Geri)
+      if (st.replayPhase === 'ready' || st.replayPhase === 'playing') {
+        if (code === 'Space' && !isCtrlOrCmd && !e.altKey && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          handleReplayTogglePlay();
+          return;
+        }
+        if (e.shiftKey && !isCtrlOrCmd && !e.altKey && e.key === 'ArrowRight') {
+          e.preventDefault();
+          e.stopPropagation();
+          handleReplayStepForward();
+          return;
+        }
+        if (e.shiftKey && !isCtrlOrCmd && !e.altKey && e.key === 'ArrowLeft') {
+          e.preventDefault();
+          e.stopPropagation();
+          handleReplayStepBack();
+          return;
+        }
+      }
+
+      // 6) Escape: Her şeyi iptal et / kapat
+      if (e.key === 'Escape') {
+        if (st.replayPhase === 'selecting') {
+          exitReplayMode(true);
+        } else if (st.replayPhase === 'playing') {
+          setReplayPhase('ready');
+        }
+        interactionRef.current = { kind: 'idle' };
+        setDraftDrawing(null);
+        setMeasureOverlay(null);
+        setSelectedDrawingId(null);
+        setActiveTool(DrawingToolType.SELECT);
+        setStockMenuOpen(false);
+        setChartStyleMenuOpen(false);
+        setIndicatorsModalOpen(false);
+        setSaveMenuOpen(false);
+        setClearConfirmOpen(false);
+        setContextMenu(null);
+        setShortcutsOpen(false);
+        setGoToDateOpen(false);
+        setTextEditor(null);
+        setQuickTextEditor(null);
+        setTextModalDrawingId(null);
+        return;
+      }
+
+      // 7) Ok Tuşları ve +/- ile Hassas Kaydırma / Yakınlaştırma
+      // Sol ok geçmişe doğru (rightOffset azalır), sağ ok günümüze/geleceğe doğru (rightOffset artar) kaydırır.
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setViewport((prev) => ({
+          ...prev,
+          rightOffset: clampRightOffset(
+            prev.rightOffset - 6,
+            st.candles.length,
+            st.layoutWidth,
+            prev.candleSpacing
+          ),
+        }));
+        return;
+      }
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setViewport((prev) => ({
+          ...prev,
+          rightOffset: clampRightOffset(
+            prev.rightOffset + 6,
+            st.candles.length,
+            st.layoutWidth,
+            prev.candleSpacing
+          ),
+        }));
+        return;
+      }
+      if (e.key === 'ArrowUp' || (!isCtrlOrCmd && !e.altKey && (e.key === '+' || e.key === '='))) {
+        e.preventDefault();
+        setViewport((prev) => ({
+          ...prev,
+          candleSpacing: Math.min(
+            CHART_LIMITS.MAX_CANDLE_SPACING,
+            prev.candleSpacing * CHART_LIMITS.KEY_ZOOM_FACTOR
+          ),
+        }));
+        return;
+      }
+      if (e.key === 'ArrowDown' || (!isCtrlOrCmd && !e.altKey && e.key === '-')) {
+        e.preventDefault();
+        setViewport((prev) => ({
+          ...prev,
+          candleSpacing: Math.max(
+            CHART_LIMITS.MIN_CANDLE_SPACING,
+            prev.candleSpacing / CHART_LIMITS.KEY_ZOOM_FACTOR
+          ),
+        }));
+        return;
+      }
+
+      // 8) Göstergeler (/) ve Kısayollar (?) pencereleri
+      if (e.key === '/' && !isCtrlOrCmd && !e.altKey) {
+        e.preventDefault();
+        setIndicatorsModalOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === '?' && !isCtrlOrCmd && !e.altKey) {
+        e.preventDefault();
+        setShortcutsOpen((prev) => !prev);
+        return;
+      }
+
+      // 9) Mıknatıs modu (M) — sadece seçili çizim yoksa (seçili çizimde harf yazmak Hızlı Metin açar)
+      if (
+        !st.selectedDrawing &&
+        !isCtrlOrCmd &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (code === 'KeyM' || lowerKey === 'm')
+      ) {
+        e.preventDefault();
+        setMagnetEnabled((prev) => {
+          const next = !prev;
+          showShortcutToast(`Mıknatıs Modu (OHLC): ${next ? 'Açık' : 'Kapalı'} (M)`);
+          return next;
+        });
+        return;
+      }
+
+      // 10) TradingView Hızlı Metin (Çizim seçiliyken harf yazınca doğrudan çizim üstüne metin ekle!)
+      // Çizim seçili değilse TradingView Hızlı Sembol Arama kutusunu aç.
+      if (
+        !isCtrlOrCmd &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.length === 1 &&
+        /^[a-zA-ZçğıöşüÇĞİÖŞÜ]$/.test(e.key)
+      ) {
+        e.preventDefault();
+        if (st.selectedDrawing && !st.drawingsLocked) {
+          st.openQuickTextForDrawing(st.selectedDrawing, e.key);
+        } else {
+          setStockQuery(e.key.toUpperCase());
+          setStockMenuOpen(true);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
+  }, [
+    altLabel,
+    cmdLabel,
+    commitDrawings,
+    deleteDrawingById,
+    exitReplayMode,
+    handleActivatePane,
+    handleAltWQuickWatchlist,
+    handleManualSave,
+    handleRedo,
+    handleReplayStepBack,
+    handleReplayStepForward,
+    handleReplayTogglePlay,
+    handleUndo,
+    isMacPlatform,
+    showShortcutToast,
+    visiblePaneCount,
+  ]);
+
+  const filteredStocks = useMemo(() => {
+    const q = stockQuery.trim().toUpperCase();
+    if (!q) return DEFAULT_BIST_STOCKS;
+    return DEFAULT_BIST_STOCKS.filter(
+      (s) =>
+        s.symbol.includes(q) ||
+        s.name.toUpperCase().includes(q) ||
+        s.sector.toUpperCase().includes(q)
+    );
+  }, [stockQuery]);
+
+  const handleToggleIndicator = useCallback(
+    (id: IndicatorId) => {
+      const def = INDICATOR_MAP[id];
+      setActiveIndicators((prev) => {
+        const exists = prev.some((item) => item.id === id);
+        if (exists) {
+          showShortcutToast(`${def.shortName} grafikten çıkarıldı`);
+          return prev.filter((item) => item.id !== id);
+        }
+        showShortcutToast(`${def.shortName} grafiğe eklendi`);
+        return [...prev, { id, visible: true }];
+      });
+    },
+    [showShortcutToast]
+  );
+
+  const handleRemoveIndicator = useCallback(
+    (id: IndicatorId) => {
+      const def = INDICATOR_MAP[id];
+      setActiveIndicators((prev) => prev.filter((item) => item.id !== id));
+      showShortcutToast(`${def.shortName} grafikten kaldırıldı`);
+    },
+    [showShortcutToast]
+  );
+
+  const handleToggleIndicatorVisibility = useCallback((id: IndicatorId) => {
+    setActiveIndicators((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, visible: !item.visible } : item))
+    );
+  }, []);
+
+  const handleClearAllIndicators = useCallback(() => {
+    setActiveIndicators([]);
+    showShortcutToast('Tüm göstergeler grafikten kaldırıldı');
+  }, [showShortcutToast]);
+
+  const handleToggleFavoriteIndicator = useCallback((id: IndicatorId) => {
+    setFavoriteIndicators((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }, []);
+
+  const commitTextEditor = useCallback(() => {
+    if (!textEditor) return;
+    const trimmed = textEditor.value.trim();
+    if (!trimmed) {
+      setTextEditor(null);
+      return;
+    }
+
+    if (textEditor.mode === 'edit' && textEditor.editingId) {
+      commitDrawings((prev) =>
+        prev.map((d) =>
+          d.id === textEditor.editingId && d.type === DrawingToolType.TEXT
+            ? { ...d, text: trimmed }
+            : d
+        )
+      );
+    } else {
+      const newNote: DrawingObject = stampDrawingTimestamps(
+        {
+          id: createUniqueId(),
+          type: DrawingToolType.TEXT,
+          point: textEditor.point,
+          text: trimmed,
+          fontSize: 13,
+          color: DEFAULT_TOOL_COLOR[DrawingToolType.TEXT],
+          lineWidth: 1,
+          lineStyle: LineStyle.SOLID,
+        },
+        displayCandles,
+        stepSeconds
+      );
+      commitDrawings((prev) => [...prev, newNote]);
+      setSelectedDrawingId(newNote.id);
+      finishDrawingPlacement();
+    }
+    setTextEditor(null);
+  }, [commitDrawings, displayCandles, finishDrawingPlacement, stepSeconds, textEditor]);
+
+  const getCanvasPoint = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }, []);
+
+  const buildDraftForTool = useCallback(
+    (
+      tool: DrawingToolType,
+      p1: ChartPoint,
+      p2: ChartPoint,
+      priceOffset: number = 0
+    ): DrawingObject | null => {
+      const base = {
+        id: '__draft__',
+        color: DEFAULT_TOOL_COLOR[tool],
+        lineWidth: 2,
+        lineStyle: LineStyle.SOLID,
+      };
+
+      switch (tool) {
+        case DrawingToolType.TRENDLINE:
+          return { ...base, type: DrawingToolType.TRENDLINE, p1, p2 };
+        case DrawingToolType.RAY:
+          return { ...base, type: DrawingToolType.RAY, p1, p2 };
+        case DrawingToolType.FIBONACCI:
+          return { ...base, type: DrawingToolType.FIBONACCI, p1, p2 };
+        case DrawingToolType.RECTANGLE:
+          return { ...base, type: DrawingToolType.RECTANGLE, p1, p2 };
+        case DrawingToolType.CHANNEL:
+          return { ...base, type: DrawingToolType.CHANNEL, p1, p2, priceOffset };
+        default:
+          return null;
+      }
+    },
+    []
+  );
+
+  // --- 8. macOS Trackpad & Fare Tekerleği ile Hassas Orantılı Yakınlaştırma + Yatay Kaydırma ---
+  // Mimar Notu: macOS Trackpad yüksek frekanslı piksel bazlı (deltaMode=0) wheel olayları üretir.
+  // Sabit çarpan yerine deltaMode normalizasyonu + sıkıştırılmış üstel ölçekleme (Math.exp) kullanılarak
+  // ani sıçramalar engellenir; iki parmak yatay kaydırma ise doğal pan hareketine dönüştürülür.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (displayCandles.length === 0) return;
+
+      const modeMultiplier =
+        e.deltaMode === 1
+          ? CHART_LIMITS.WHEEL_LINE_PX
+          : e.deltaMode === 2
+            ? CHART_LIMITS.WHEEL_PAGE_PX
+            : 1;
+
+      const normX = e.deltaX * modeMultiplier;
+      const normY = e.deltaY * modeMultiplier;
+
+      // A) macOS Trackpad iki parmak yatay sürükleme → Grafiği geçmişe/geleceğe pürüzsüz kaydır
+      if (!e.ctrlKey && Math.abs(normX) > Math.abs(normY) * 1.15 && Math.abs(normX) > 0.5) {
+        setViewport((prev) => {
+          const deltaBars = normX / prev.candleSpacing;
+          const nextOffset = clampRightOffset(
+            prev.rightOffset + deltaBars,
+            displayCandles.length,
+            layout.mainPane.width,
+            prev.candleSpacing
+          );
+          return { ...prev, rightOffset: nextOffset };
+        });
+        return;
+      }
+
+      if (Math.abs(normY) < 0.25) return;
+
+      const clampedY = Math.max(
+        -CHART_LIMITS.WHEEL_DELTA_CLAMP,
+        Math.min(CHART_LIMITS.WHEEL_DELTA_CLAMP, normY)
+      );
+      const sensitivity = e.ctrlKey
+        ? CHART_LIMITS.PINCH_ZOOM_SENSITIVITY
+        : CHART_LIMITS.WHEEL_ZOOM_SENSITIVITY;
+      const factor = Math.exp(-clampedY * sensitivity);
+
+      const rect = canvas.getBoundingClientRect();
+      const mouseX = Math.max(0, Math.min(layout.mainPane.width, e.clientX - rect.left));
+
+      setViewport((prev) => {
+        const anchorIndex = xToIndex(mouseX, displayCandles.length, prev, layout.mainPane.width);
+        const nextSpacing = Math.max(
+          CHART_LIMITS.MIN_CANDLE_SPACING,
+          Math.min(CHART_LIMITS.MAX_CANDLE_SPACING, prev.candleSpacing * factor)
+        );
+        if (Math.abs(nextSpacing - prev.candleSpacing) < 1e-4) return prev;
+
+        const lastIdx = Math.max(0, displayCandles.length - 1);
+        const distFromRightBars = (layout.mainPane.width - mouseX) / nextSpacing;
+        const rawRightOffset = anchorIndex - lastIdx + distFromRightBars;
+        const clampedOffset = clampRightOffset(
+          rawRightOffset,
+          displayCandles.length,
+          layout.mainPane.width,
+          nextSpacing
+        );
+
+        return {
+          ...prev,
+          candleSpacing: nextSpacing,
+          rightOffset: clampedOffset,
+        };
+      });
+    };
+
+    // macOS Safari sayfa düzeyinde pinch-zoom çakışmasını önle
+    const preventSafariGesture = (e: Event) => e.preventDefault();
+
+    canvas.addEventListener('wheel', handleWheel, { passive: false });
+    canvas.addEventListener('gesturestart', preventSafariGesture, { passive: false });
+    canvas.addEventListener('gesturechange', preventSafariGesture, { passive: false });
+    return () => {
+      canvas.removeEventListener('wheel', handleWheel);
+      canvas.removeEventListener('gesturestart', preventSafariGesture);
+      canvas.removeEventListener('gesturechange', preventSafariGesture);
+    };
+  }, [displayCandles.length, layout.mainPane.width]);
+
+  // --- 9. Sağ Tık TradingView Bağlam Menüsü ---
+  const handleCanvasContextMenu = useCallback(
+    (e: React.MouseEvent<HTMLCanvasElement>) => {
+      e.preventDefault();
+      if (displayCandles.length === 0) return;
+
+      const { x, y } = getCanvasPoint(e);
+      if (x >= layout.mainPane.width || y >= layout.mainPane.height) return;
+
+      const { minPrice, maxPrice } = computeVisiblePriceRange(
+        displayCandles,
+        viewport,
+        layout.mainPane.width
+      );
+      const hit = drawingsVisible
+        ? hitTestDrawings(
+            x,
+            y,
+            projectedDrawings,
+            selectedDrawingId,
+            displayCandles.length,
+            viewport,
+            layout,
+            minPrice,
+            maxPrice
+          )
+        : null;
+
+      if (hit) {
+        setSelectedDrawingId(hit.drawingId);
+      }
+
+      const menuW = 220;
+      const menuH = hit ? 170 : 240;
+      setContextMenu({
+        x: Math.min(layout.width - menuW - 8, Math.max(8, x)),
+        y: Math.min(layout.height - menuH - 8, Math.max(8, y)),
+        chartPoint: {
+          index: xToIndex(x, displayCandles.length, viewport, layout.mainPane.width),
+          price: yToPrice(y, minPrice, maxPrice, layout.mainPane, viewport.logScale),
+        },
+        targetDrawingId: hit ? hit.drawingId : null,
+      });
+    },
+    [
+      displayCandles,
+      drawingsVisible,
+      getCanvasPoint,
+      layout,
+      projectedDrawings,
+      selectedDrawingId,
+      viewport,
+    ]
+  );
+
+  // --- 10. Fare Basma (MouseDown) ---
+  const handleCanvasMouseDown = useCallback(
+    (e: React.MouseEvent<HTMLCanvasElement>) => {
+      setContextMenu(null);
+      if (quickTextEditor) {
+        commitQuickTextEditor();
+      }
+      if (displayCandles.length === 0) return;
+
+      const { x, y } = getCanvasPoint(e);
+      const { minPrice, maxPrice } = computeVisiblePriceRange(
+        displayCandles,
+        viewport,
+        layout.mainPane.width
+      );
+
+      // A) Sağ Fiyat Ekseni Dikey Ölçeklendirme
+      if (x >= layout.mainPane.width && y < layout.mainPane.height) {
+        interactionRef.current = {
+          kind: 'scale_price',
+          startY: y,
+          initialMinPrice: minPrice,
+          initialMaxPrice: maxPrice,
+        };
+        setCursorStyle('ns-resize');
+        return;
+      }
+
+      // B) Alt Zaman Ekseni Yatay Ölçeklendirme
+      if (y >= layout.height - layout.timeAxisHeight && x < layout.mainPane.width) {
+        interactionRef.current = {
+          kind: 'scale_time',
+          startX: x,
+          initialSpacing: viewport.candleSpacing,
+        };
+        setCursorStyle('ew-resize');
+        return;
+      }
+
+      // C) Orta tuş veya alt panellerde kaydırma (Pan)
+      if (e.button === 1 || y > layout.mainPane.height) {
+        interactionRef.current = {
+          kind: 'pan',
+          startX: x,
+          startY: y,
+          initialRightOffset: viewport.rightOffset,
+          initialMinPrice: minPrice,
+          initialMaxPrice: maxPrice,
+        };
+        setCursorStyle('grabbing');
+        return;
+      }
+
+      if (e.button !== 0) return;
+
+      // C.5) Çubuk Tekrarı Kesim Noktası Seçimi (Ana grafikte sol tıkla kes)
+      if (replayPhase === 'selecting' && x < layout.mainPane.width && y < layout.mainPane.height) {
+        const clickedIdx = Math.round(
+          xToIndex(x, displayCandles.length, viewport, layout.mainPane.width)
+        );
+        handleCommitReplayCut(clickedIdx);
+        return;
+      }
+
+      const snapped = resolveChartPointWithMagnet(
+        x,
+        y,
+        displayCandles,
+        viewport,
+        layout,
+        minPrice,
+        maxPrice,
+        magnetEnabled
+      );
+
+      // D) Aktif Ölçüm Cetveli (Shift + Tık veya Cetvel aracı)
+      if (interactionRef.current.kind === 'measure') {
+        // 2. tıkta ölçümü sabitleyip serbest bırak (sonraki tıkta kaybolur)
+        interactionRef.current = { kind: 'idle' };
+        if (activeTool === DrawingToolType.MEASURE) {
+          finishDrawingPlacement();
+        }
+        return;
+      }
+
+      if (measureOverlay && activeTool !== DrawingToolType.MEASURE && !e.shiftKey) {
+        setMeasureOverlay(null);
+      }
+
+      if (
+        activeTool === DrawingToolType.MEASURE ||
+        (activeTool === DrawingToolType.SELECT && e.shiftKey)
+      ) {
+        interactionRef.current = {
+          kind: 'measure',
+          anchor: snapped.point,
+          isPointerDown: true,
+          startX: x,
+          startY: y,
+        };
+        setMeasureOverlay({ p1: snapped.point, p2: snapped.point });
+        return;
+      }
+
+      // E) Çok adımlı çizim devam ediyorsa
+      if (interactionRef.current.kind === 'creating') {
+        const state = interactionRef.current;
+
+        if (state.tool === DrawingToolType.CHANNEL && state.step === 1) {
+          const p2 = e.shiftKey
+            ? applyShiftAngleLock(
+                state.anchor1,
+                snapped.point,
+                displayCandles.length,
+                viewport,
+                layout,
+                minPrice,
+                maxPrice
+              )
+            : snapped.point;
+          interactionRef.current = {
+            ...state,
+            step: 2,
+            anchor2: p2,
+            isPointerDown: false,
+          };
+          setDraftDrawing(buildDraftForTool(DrawingToolType.CHANNEL, state.anchor1, p2, 0));
+          return;
+        }
+
+        if (state.tool === DrawingToolType.CHANNEL && state.step === 2 && state.anchor2) {
+          const basePriceAtX = interpolateLinePrice(
+            state.anchor1,
+            state.anchor2,
+            snapped.point.index
+          );
+          const offset = snapped.point.price - basePriceAtX;
+          const finalChannel: DrawingObject = stampDrawingTimestamps(
+            {
+              id: createUniqueId(),
+              type: DrawingToolType.CHANNEL,
+              p1: state.anchor1,
+              p2: state.anchor2,
+              priceOffset: offset,
+              color: DEFAULT_TOOL_COLOR[DrawingToolType.CHANNEL],
+              lineWidth: 2,
+              lineStyle: LineStyle.SOLID,
+            },
+            displayCandles,
+            stepSeconds
+          );
+          commitDrawings((prev) => [...prev, finalChannel]);
+          setSelectedDrawingId(finalChannel.id);
+          setDraftDrawing(null);
+          interactionRef.current = { kind: 'idle' };
+          finishDrawingPlacement();
+          return;
+        }
+
+        const p2 =
+          (state.tool === DrawingToolType.TRENDLINE || state.tool === DrawingToolType.RAY) &&
+          e.shiftKey
+            ? applyShiftAngleLock(
+                state.anchor1,
+                snapped.point,
+                displayCandles.length,
+                viewport,
+                layout,
+                minPrice,
+                maxPrice
+              )
+            : snapped.point;
+        const created = buildDraftForTool(state.tool, state.anchor1, p2);
+        if (created) {
+          const committed: DrawingObject = stampDrawingTimestamps(
+            { ...created, id: createUniqueId() },
+            displayCandles,
+            stepSeconds
+          );
+          commitDrawings((prev) => [...prev, committed]);
+          setSelectedDrawingId(committed.id);
+        }
+        setDraftDrawing(null);
+        interactionRef.current = { kind: 'idle' };
+        finishDrawingPlacement();
+        return;
+      }
+
+      // F) Seçim Aracı: Çizim/Tutamaç Seçimi, Ctrl+Sürükle Klonlama veya Pan
+      if (activeTool === DrawingToolType.SELECT) {
+        if (drawingsVisible) {
+          const hit = hitTestDrawings(
+            x,
+            y,
+            projectedDrawings,
+            selectedDrawingId,
+            displayCandles.length,
+            viewport,
+            layout,
+            minPrice,
+            maxPrice
+          );
+          if (hit) {
+            const targetDrawing = projectedDrawings.find((d) => d.id === hit.drawingId);
+            if (targetDrawing) {
+              setSelectedDrawingId(hit.drawingId);
+
+              // Çizimler kilitliyse seçilebilir ama sürüklenemez
+              if (drawingsLocked) return;
+
+              const startPoint: ChartPoint = {
+                index: xToIndex(x, displayCandles.length, viewport, layout.mainPane.width),
+                price: yToPrice(y, minPrice, maxPrice, layout.mainPane, viewport.logScale),
+              };
+
+              // TradingView Ctrl+Sürükle Klonlama Özelliği!
+              if ((e.ctrlKey || e.metaKey) && hit.handle === null) {
+                const cloned: DrawingObject = stampDrawingTimestamps(
+                  { ...targetDrawing, id: createUniqueId() },
+                  displayCandles,
+                  stepSeconds
+                );
+                const snapshotBeforeDrag = drawings;
+                updateActiveDrawings((prev) => [...prev, cloned]);
+                setSelectedDrawingId(cloned.id);
+                interactionRef.current = {
+                  kind: 'drag_drawing',
+                  drawingId: cloned.id,
+                  handleId: null,
+                  startPoint,
+                  originalDrawing: cloned,
+                  snapshotBeforeDrag,
+                  hasMoved: true,
+                };
+                setCursorStyle('copy');
+                return;
+              }
+
+              interactionRef.current = {
+                kind: 'drag_drawing',
+                drawingId: hit.drawingId,
+                handleId: hit.handle,
+                startPoint,
+                originalDrawing: targetDrawing,
+                snapshotBeforeDrag: drawings,
+                hasMoved: false,
+              };
+              setCursorStyle(hit.handle ? 'pointer' : 'move');
+              return;
+            }
+          }
+        }
+
+        setSelectedDrawingId(null);
+        interactionRef.current = {
+          kind: 'pan',
+          startX: x,
+          startY: y,
+          initialRightOffset: viewport.rightOffset,
+          initialMinPrice: minPrice,
+          initialMaxPrice: maxPrice,
+        };
+        setCursorStyle('grabbing');
+        return;
+      }
+
+      // G) Tek Tık Araçları: Yatay, Dikey, Long/Short, Metin
+      if (activeTool === DrawingToolType.HORIZONTAL) {
+        const hLine: DrawingObject = {
+          id: createUniqueId(),
+          type: DrawingToolType.HORIZONTAL,
+          price: Math.max(0.01, snapped.point.price),
+          color: DEFAULT_TOOL_COLOR[DrawingToolType.HORIZONTAL],
+          lineWidth: 2,
+          lineStyle: LineStyle.SOLID,
+        };
+        commitDrawings((prev) => [...prev, hLine]);
+        setSelectedDrawingId(hLine.id);
+        finishDrawingPlacement();
+        return;
+      }
+
+      if (activeTool === DrawingToolType.VERTICAL) {
+        const vLine: DrawingObject = stampDrawingTimestamps(
+          {
+            id: createUniqueId(),
+            type: DrawingToolType.VERTICAL,
+            index: Math.round(snapped.point.index),
+            color: DEFAULT_TOOL_COLOR[DrawingToolType.VERTICAL],
+            lineWidth: 1,
+            lineStyle: LineStyle.DASHED,
+          },
+          displayCandles,
+          stepSeconds
+        );
+        commitDrawings((prev) => [...prev, vLine]);
+        setSelectedDrawingId(vLine.id);
+        finishDrawingPlacement();
+        return;
+      }
+
+      if (
+        activeTool === DrawingToolType.LONG_POSITION ||
+        activeTool === DrawingToolType.SHORT_POSITION
+      ) {
+        const isLong = activeTool === DrawingToolType.LONG_POSITION;
+        const visibleRange = maxPrice - minPrice;
+        const riskSpan = Math.max(visibleRange * 0.08, snapped.point.price * 0.015);
+        const rewardSpan = riskSpan * 2;
+        const entryPrice = Math.max(0.05, snapped.point.price);
+        const targetPrice = isLong
+          ? entryPrice + rewardSpan
+          : Math.max(0.01, entryPrice - rewardSpan);
+        const stopPrice = isLong
+          ? Math.max(0.01, entryPrice - riskSpan)
+          : entryPrice + riskSpan;
+
+        const posDrawing: DrawingObject = stampDrawingTimestamps(
+          {
+            id: createUniqueId(),
+            type: activeTool,
+            startIndex: snapped.point.index,
+            endIndex: snapped.point.index + 16,
+            entryPrice,
+            targetPrice,
+            stopPrice,
+            color: DEFAULT_TOOL_COLOR[activeTool],
+            lineWidth: 1,
+            lineStyle: LineStyle.SOLID,
+          },
+          displayCandles,
+          stepSeconds
+        );
+        commitDrawings((prev) => [...prev, posDrawing]);
+        setSelectedDrawingId(posDrawing.id);
+        finishDrawingPlacement();
+        return;
+      }
+
+      if (activeTool === DrawingToolType.TEXT) {
+        setTextEditor({
+          mode: 'create',
+          editingId: null,
+          point: snapped.point,
+          screenX: Math.min(layout.mainPane.width - 230, Math.max(12, x)),
+          screenY: Math.min(layout.mainPane.height - 64, Math.max(12, y - 34)),
+          value: '',
+        });
+        return;
+      }
+
+      // H) Fırça (Serbest El Çizimi)
+      if (activeTool === DrawingToolType.BRUSH) {
+        const startPt = snapped.point;
+        interactionRef.current = { kind: 'brush', points: [startPt] };
+        setDraftDrawing({
+          id: '__draft__',
+          type: DrawingToolType.BRUSH,
+          points: [startPt],
+          color: DEFAULT_TOOL_COLOR[DrawingToolType.BRUSH],
+          lineWidth: 2,
+          lineStyle: LineStyle.SOLID,
+        });
+        return;
+      }
+
+      // I) Çok Noktalı Araçlar (Trendline, Ray, Fibonacci, Rectangle, Channel)
+      interactionRef.current = {
+        kind: 'creating',
+        tool: activeTool,
+        step: 1,
+        anchor1: snapped.point,
+        anchor2: null,
+        pointerDownX: x,
+        pointerDownY: y,
+        isPointerDown: true,
+      };
+      setDraftDrawing(buildDraftForTool(activeTool, snapped.point, snapped.point));
+    },
+    [
+      activeTool,
+      buildDraftForTool,
+      commitDrawings,
+      commitQuickTextEditor,
+      displayCandles,
+      drawings,
+      drawingsLocked,
+      drawingsVisible,
+      finishDrawingPlacement,
+      getCanvasPoint,
+      handleCommitReplayCut,
+      layout,
+      magnetEnabled,
+      measureOverlay,
+      projectedDrawings,
+      quickTextEditor,
+      replayPhase,
+      selectedDrawingId,
+      stepSeconds,
+      updateActiveDrawings,
+      viewport,
+    ]
+  );
+
+  // --- 11. Fare Hareketi (MouseMove) ---
+  const handleCanvasMouseMove = useCallback(
+    (e: React.MouseEvent<HTMLCanvasElement>) => {
+      if (displayCandles.length === 0) return;
+      const { x, y } = getCanvasPoint(e);
+      const { minPrice, maxPrice } = computeVisiblePriceRange(
+        displayCandles,
+        viewport,
+        layout.mainPane.width
+      );
+
+      const inMain = x >= 0 && x <= layout.mainPane.width && y >= 0 && y <= layout.mainPane.height;
+      const hoveredSubPane =
+        !inMain && x >= 0 && x <= layout.mainPane.width
+          ? layout.subPanes.find((p) => y >= p.rect.y && y <= p.rect.y + p.rect.height) ?? null
+          : null;
+      const hoveredPineSubPane =
+        !inMain && !hoveredSubPane && x >= 0 && x <= layout.mainPane.width
+          ? layout.pineSubPanes.find((p) => y >= p.rect.y && y <= p.rect.y + p.rect.height) ?? null
+          : null;
+
+      const hoveredIdx = Math.round(
+        xToIndex(x, displayCandles.length, viewport, layout.mainPane.width)
+      );
+      const clampedHoverIdx =
+        hoveredIdx >= 0 && hoveredIdx < displayCandles.length ? hoveredIdx : null;
+
+      setCrosshair({
+        visible: x < layout.mainPane.width && y < layout.height - layout.timeAxisHeight,
+        x,
+        y,
+        hoveredIndex: clampedHoverIdx,
+        hoveredPrice: inMain
+          ? yToPrice(y, minPrice, maxPrice, layout.mainPane, viewport.logScale)
+          : null,
+        activePane: inMain
+          ? 'main'
+          : hoveredSubPane
+            ? hoveredSubPane.id
+            : hoveredPineSubPane
+              ? `pine:${hoveredPineSubPane.scriptId}`
+              : null,
+      });
+
+      const interaction = interactionRef.current;
+
+      // Çubuk Tekrarı kesim noktası seçiliyken fare altındaki mumu canlı olarak vurgula
+      if (replayPhase === 'selecting' && interaction.kind === 'idle') {
+        if (inMain && clampedHoverIdx !== null) {
+          const minIdx = Math.min(REPLAY_MIN_VISIBLE_BARS, Math.max(0, displayCandles.length - 1));
+          const maxIdx =
+            displayCandles.length > minIdx + 1
+              ? displayCandles.length - 2
+              : Math.max(0, displayCandles.length - 1);
+          setReplayHoverIndex(Math.max(minIdx, Math.min(maxIdx, clampedHoverIdx)));
+          setCursorStyle('col-resize');
+        } else {
+          setReplayHoverIndex(null);
+          if (x >= layout.mainPane.width && y < layout.mainPane.height) {
+            setCursorStyle('ns-resize');
+          } else if (y >= layout.height - layout.timeAxisHeight && x < layout.mainPane.width) {
+            setCursorStyle('ew-resize');
+          } else {
+            setCursorStyle('crosshair');
+          }
+        }
+        return;
+      }
+
+      const needsMagnet =
+        magnetEnabled &&
+        inMain &&
+        activeTool !== DrawingToolType.BRUSH &&
+        (activeTool !== DrawingToolType.SELECT ||
+          (interaction.kind === 'drag_drawing' && interaction.handleId !== null) ||
+          interaction.kind === 'measure');
+
+      const snapped = needsMagnet
+        ? resolveChartPointWithMagnet(
+            x,
+            y,
+            displayCandles,
+            viewport,
+            layout,
+            minPrice,
+            maxPrice,
+            true
+          )
+        : null;
+      setMagnetSnap(snapped);
+
+      if (interaction.kind === 'pan') {
+        const dx = x - interaction.startX;
+        // TradingView kaydırma yönü: Fareyi sağa sürüklemek mumları sağa taşır (geçmişi açar -> rightOffset azalır).
+        const deltaBars = -dx / viewport.candleSpacing;
+        const nextOffset = clampRightOffset(
+          interaction.initialRightOffset + deltaBars,
+          displayCandles.length,
+          layout.mainPane.width,
+          viewport.candleSpacing
+        );
+
+        if (!viewport.autoScale) {
+          const dy = y - interaction.startY;
+          const pricePerPx =
+            (interaction.initialMaxPrice - interaction.initialMinPrice) /
+            Math.max(1, layout.mainPane.height);
+          const priceDelta = dy * pricePerPx;
+          setViewport((prev) => ({
+            ...prev,
+            rightOffset: nextOffset,
+            manualMinPrice: Math.max(0.01, interaction.initialMinPrice + priceDelta),
+            manualMaxPrice: Math.max(0.05, interaction.initialMaxPrice + priceDelta),
+          }));
+        } else {
+          setViewport((prev) => ({ ...prev, rightOffset: nextOffset }));
+        }
+        return;
+      }
+
+      if (interaction.kind === 'scale_price') {
+        const dy = y - interaction.startY;
+        const scaleFactor = Math.exp(dy * CHART_LIMITS.AXIS_DRAG_SENSITIVITY);
+        const center = (interaction.initialMinPrice + interaction.initialMaxPrice) / 2;
+        const halfSpan =
+          ((interaction.initialMaxPrice - interaction.initialMinPrice) / 2) * scaleFactor;
+        const clampedHalf = Math.max(center * 0.004, Math.min(center * 4, halfSpan));
+        setViewport((prev) => ({
+          ...prev,
+          autoScale: false,
+          manualMinPrice: Math.max(0.01, center - clampedHalf),
+          manualMaxPrice: center + clampedHalf,
+        }));
+        return;
+      }
+
+      if (interaction.kind === 'scale_time') {
+        const dx = interaction.startX - x;
+        const factor = Math.exp(dx * CHART_LIMITS.AXIS_DRAG_SENSITIVITY);
+        const nextSpacing = Math.max(
+          CHART_LIMITS.MIN_CANDLE_SPACING,
+          Math.min(CHART_LIMITS.MAX_CANDLE_SPACING, interaction.initialSpacing * factor)
+        );
+        setViewport((prev) => ({ ...prev, candleSpacing: nextSpacing }));
+        return;
+      }
+
+      if (interaction.kind === 'measure') {
+        const targetPt: ChartPoint = snapped
+          ? snapped.point
+          : {
+              index: xToIndex(x, displayCandles.length, viewport, layout.mainPane.width),
+              price: yToPrice(y, minPrice, maxPrice, layout.mainPane, viewport.logScale),
+            };
+        setMeasureOverlay({ p1: interaction.anchor, p2: targetPt });
+        return;
+      }
+
+      if (interaction.kind === 'brush') {
+        const pt: ChartPoint = {
+          index: xToIndex(x, displayCandles.length, viewport, layout.mainPane.width),
+          price: yToPrice(y, minPrice, maxPrice, layout.mainPane, viewport.logScale),
+        };
+        const lastPt = interaction.points[interaction.points.length - 1];
+        const distPx = lastPt
+          ? Math.hypot(
+              indexToX(pt.index, displayCandles.length, viewport, layout.mainPane.width) -
+                indexToX(lastPt.index, displayCandles.length, viewport, layout.mainPane.width),
+              priceToY(pt.price, minPrice, maxPrice, layout.mainPane, viewport.logScale) -
+                priceToY(lastPt.price, minPrice, maxPrice, layout.mainPane, viewport.logScale)
+            )
+          : 99;
+        if (distPx >= 3) {
+          interaction.points.push(pt);
+          setDraftDrawing({
+            id: '__draft__',
+            type: DrawingToolType.BRUSH,
+            points: [...interaction.points],
+            color: DEFAULT_TOOL_COLOR[DrawingToolType.BRUSH],
+            lineWidth: 2,
+            lineStyle: LineStyle.SOLID,
+          });
+        }
+        return;
+      }
+
+      if (interaction.kind === 'drag_drawing') {
+        interactionRef.current = { ...interaction, hasMoved: true };
+        const rawPoint: ChartPoint = snapped
+          ? snapped.point
+          : {
+              index: xToIndex(x, displayCandles.length, viewport, layout.mainPane.width),
+              price: yToPrice(y, minPrice, maxPrice, layout.mainPane, viewport.logScale),
+            };
+
+        if (interaction.handleId) {
+          let adjustedPoint = rawPoint;
+          if (
+            (interaction.originalDrawing.type === DrawingToolType.TRENDLINE ||
+              interaction.originalDrawing.type === DrawingToolType.RAY) &&
+            e.shiftKey
+          ) {
+            const fixedOrigin =
+              interaction.handleId === 'p1'
+                ? interaction.originalDrawing.p2
+                : interaction.originalDrawing.p1;
+            adjustedPoint = applyShiftAngleLock(
+              fixedOrigin,
+              rawPoint,
+              displayCandles.length,
+              viewport,
+              layout,
+              minPrice,
+              maxPrice
+            );
+          }
+
+          const updated = stampDrawingTimestamps(
+            updateDrawingHandle(
+              interaction.originalDrawing,
+              interaction.handleId,
+              adjustedPoint
+            ),
+            displayCandles,
+            stepSeconds
+          );
+          updateActiveDrawings((prev) =>
+            prev.map((d) => (d.id === interaction.drawingId ? updated : d))
+          );
+        } else {
+          const deltaIndex =
+            xToIndex(x, displayCandles.length, viewport, layout.mainPane.width) -
+            interaction.startPoint.index;
+          const deltaPrice =
+            yToPrice(y, minPrice, maxPrice, layout.mainPane, viewport.logScale) -
+            interaction.startPoint.price;
+          const moved = stampDrawingTimestamps(
+            translateDrawing(interaction.originalDrawing, deltaIndex, deltaPrice),
+            displayCandles,
+            stepSeconds
+          );
+          updateActiveDrawings((prev) =>
+            prev.map((d) => (d.id === interaction.drawingId ? moved : d))
+          );
+        }
+        return;
+      }
+
+      if (interaction.kind === 'creating') {
+        const currentPoint: ChartPoint = snapped
+          ? snapped.point
+          : {
+              index: xToIndex(x, displayCandles.length, viewport, layout.mainPane.width),
+              price: yToPrice(y, minPrice, maxPrice, layout.mainPane, viewport.logScale),
+            };
+
+        if (
+          interaction.tool === DrawingToolType.CHANNEL &&
+          interaction.step === 2 &&
+          interaction.anchor2
+        ) {
+          const basePriceAtX = interpolateLinePrice(
+            interaction.anchor1,
+            interaction.anchor2,
+            currentPoint.index
+          );
+          const offset = currentPoint.price - basePriceAtX;
+          setDraftDrawing(
+            buildDraftForTool(
+              DrawingToolType.CHANNEL,
+              interaction.anchor1,
+              interaction.anchor2,
+              offset
+            )
+          );
+        } else {
+          const lockedPoint =
+            (interaction.tool === DrawingToolType.TRENDLINE ||
+              interaction.tool === DrawingToolType.RAY ||
+              interaction.tool === DrawingToolType.CHANNEL) &&
+            e.shiftKey
+              ? applyShiftAngleLock(
+                  interaction.anchor1,
+                  currentPoint,
+                  displayCandles.length,
+                  viewport,
+                  layout,
+                  minPrice,
+                  maxPrice
+                )
+              : currentPoint;
+          setDraftDrawing(buildDraftForTool(interaction.tool, interaction.anchor1, lockedPoint));
+        }
+        return;
+      }
+
+      if (x >= layout.mainPane.width && y < layout.mainPane.height) {
+        setCursorStyle('ns-resize');
+      } else if (y >= layout.height - layout.timeAxisHeight && x < layout.mainPane.width) {
+        setCursorStyle('ew-resize');
+      } else if (activeTool === DrawingToolType.SELECT && inMain && drawingsVisible) {
+        const hoverHit = hitTestDrawings(
+          x,
+          y,
+          projectedDrawings,
+          selectedDrawingId,
+          displayCandles.length,
+          viewport,
+          layout,
+          minPrice,
+          maxPrice
+        );
+        setCursorStyle(
+          hoverHit ? (drawingsLocked ? 'default' : hoverHit.handle ? 'pointer' : 'move') : 'crosshair'
+        );
+      } else {
+        setCursorStyle('crosshair');
+      }
+    },
+    [
+      activeTool,
+      buildDraftForTool,
+      displayCandles,
+      drawingsLocked,
+      drawingsVisible,
+      getCanvasPoint,
+      layout,
+      magnetEnabled,
+      projectedDrawings,
+      replayPhase,
+      selectedDrawingId,
+      stepSeconds,
+      updateActiveDrawings,
+      viewport,
+    ]
+  );
+
+  // --- 12. Fare Bırakma (MouseUp) ---
+  const handleCanvasMouseUp = useCallback(
+    (e: React.MouseEvent<HTMLCanvasElement>) => {
+      const interaction = interactionRef.current;
+
+      if (interaction.kind === 'drag_drawing') {
+        if (interaction.hasMoved) {
+          setUndoStack((stack) => [
+            ...stack.slice(-(CHART_LIMITS.MAX_UNDO_HISTORY - 1)),
+            interaction.snapshotBeforeDrag,
+          ]);
+          setRedoStack([]);
+        }
+        interactionRef.current = { kind: 'idle' };
+        setCursorStyle('crosshair');
+        return;
+      }
+
+      if (interaction.kind === 'brush') {
+        if (interaction.points.length >= 2) {
+          const brushObj: DrawingObject = stampDrawingTimestamps(
+            {
+              id: createUniqueId(),
+              type: DrawingToolType.BRUSH,
+              points: [...interaction.points],
+              color: DEFAULT_TOOL_COLOR[DrawingToolType.BRUSH],
+              lineWidth: 2,
+              lineStyle: LineStyle.SOLID,
+            },
+            displayCandles,
+            stepSeconds
+          );
+          commitDrawings((prev) => [...prev, brushObj]);
+          setSelectedDrawingId(brushObj.id);
+        }
+        setDraftDrawing(null);
+        interactionRef.current = { kind: 'idle' };
+        finishDrawingPlacement();
+        return;
+      }
+
+      if (interaction.kind === 'measure' && interaction.isPointerDown) {
+        const { x, y } = getCanvasPoint(e);
+        const dragDist = Math.hypot(x - interaction.startX, y - interaction.startY);
+        if (dragDist > 10) {
+          interactionRef.current = { kind: 'idle' };
+          if (activeTool === DrawingToolType.MEASURE) {
+            finishDrawingPlacement();
+          }
+        } else {
+          interactionRef.current = { ...interaction, isPointerDown: false };
+        }
+        return;
+      }
+
+      if (interaction.kind === 'creating' && interaction.isPointerDown) {
+        const { x, y } = getCanvasPoint(e);
+        const dragDistance = Math.hypot(
+          x - interaction.pointerDownX,
+          y - interaction.pointerDownY
+        );
+
+        if (dragDistance > 10 && displayCandles.length > 0) {
+          const { minPrice, maxPrice } = computeVisiblePriceRange(
+            displayCandles,
+            viewport,
+            layout.mainPane.width
+          );
+          const snapped = resolveChartPointWithMagnet(
+            x,
+            y,
+            displayCandles,
+            viewport,
+            layout,
+            minPrice,
+            maxPrice,
+            magnetEnabled
+          );
+          const p2 =
+            (interaction.tool === DrawingToolType.TRENDLINE ||
+              interaction.tool === DrawingToolType.RAY ||
+              interaction.tool === DrawingToolType.CHANNEL) &&
+            e.shiftKey
+              ? applyShiftAngleLock(
+                  interaction.anchor1,
+                  snapped.point,
+                  displayCandles.length,
+                  viewport,
+                  layout,
+                  minPrice,
+                  maxPrice
+                )
+              : snapped.point;
+
+          if (interaction.tool === DrawingToolType.CHANNEL) {
+            interactionRef.current = {
+              ...interaction,
+              step: 2,
+              anchor2: p2,
+              isPointerDown: false,
+            };
+            setDraftDrawing(buildDraftForTool(DrawingToolType.CHANNEL, interaction.anchor1, p2, 0));
+            return;
+          }
+
+          const created = buildDraftForTool(interaction.tool, interaction.anchor1, p2);
+          if (created) {
+            const committed: DrawingObject = stampDrawingTimestamps(
+              { ...created, id: createUniqueId() },
+              displayCandles,
+              stepSeconds
+            );
+            commitDrawings((prev) => [...prev, committed]);
+            setSelectedDrawingId(committed.id);
+          }
+          setDraftDrawing(null);
+          interactionRef.current = { kind: 'idle' };
+          finishDrawingPlacement();
+          return;
+        }
+
+        interactionRef.current = { ...interaction, isPointerDown: false };
+        return;
+      }
+
+      if (interaction.kind !== 'creating' && interaction.kind !== 'measure') {
+        interactionRef.current = { kind: 'idle' };
+        setCursorStyle(replayPhase === 'selecting' ? 'col-resize' : 'crosshair');
+      }
+    },
+    [
+      activeTool,
+      buildDraftForTool,
+      commitDrawings,
+      displayCandles,
+      finishDrawingPlacement,
+      getCanvasPoint,
+      layout,
+      magnetEnabled,
+      replayPhase,
+      stepSeconds,
+      viewport,
+    ]
+  );
+
+  // --- 13. Çift Tıklama ---
+  const handleCanvasDoubleClick = useCallback(
+    (e: React.MouseEvent<HTMLCanvasElement>) => {
+      if (displayCandles.length === 0) return;
+      const { x, y } = getCanvasPoint(e);
+
+      if (x >= layout.mainPane.width) {
+        setViewport((prev) => ({ ...prev, autoScale: true }));
+        return;
+      }
+
+      if (drawingsVisible) {
+        const { minPrice, maxPrice } = computeVisiblePriceRange(
+          displayCandles,
+          viewport,
+          layout.mainPane.width
+        );
+        const hit = hitTestDrawings(
+          x,
+          y,
+          projectedDrawings,
+          selectedDrawingId,
+          displayCandles.length,
+          viewport,
+          layout,
+          minPrice,
+          maxPrice
+        );
+        if (hit) {
+          const found = projectedDrawings.find((d) => d.id === hit.drawingId);
+          if (found) {
+            setSelectedDrawingId(found.id);
+            setQuickTextEditor(null);
+            setTextModalDrawingId(found.id);
+          }
+        }
+      }
+    },
+    [
+      displayCandles,
+      drawingsVisible,
+      getCanvasPoint,
+      layout,
+      projectedDrawings,
+      selectedDrawingId,
+      viewport,
+    ]
+  );
+
+  const handleCanvasMouseLeave = useCallback(() => {
+    setCrosshair(INITIAL_CROSSHAIR);
+    setMagnetSnap(null);
+    setReplayHoverIndex(null);
+    if (
+      interactionRef.current.kind !== 'creating' &&
+      interactionRef.current.kind !== 'measure'
+    ) {
+      interactionRef.current = { kind: 'idle' };
+    }
+  }, []);
+
+  const activeStepHint = useMemo(() => {
+    if (activeTool === DrawingToolType.TRENDLINE) {
+      return `Trend Çizgisi (2 · ${altLabel}T): İki nokta seçin veya sürükleyin · Shift: 45° açı kilidi`;
+    }
+    if (activeTool === DrawingToolType.RAY) {
+      return 'Trend Işını (3): Başlangıç noktası ve yönünü belirleyin · Shift: 45° açı kilidi';
+    }
+    if (activeTool === DrawingToolType.HORIZONTAL) {
+      return `Yatay Çizgi (4 · ${altLabel}H): Destek/Direnç seviyesi eklemek için tıklayın`;
+    }
+    if (activeTool === DrawingToolType.VERTICAL) {
+      return `Dikey Çizgi (5 · ${altLabel}V): Tarih işareti koymak için tıklayın`;
+    }
+    if (activeTool === DrawingToolType.CHANNEL) {
+      const isStep2 =
+        interactionRef.current.kind === 'creating' && interactionRef.current.step === 2;
+      return isStep2
+        ? 'Paralel Kanal (2/2): Kanal genişliğini belirlemek için tıklayın'
+        : 'Paralel Kanal (6 · 1/2): Taban trend çizgisini çizin';
+    }
+    if (activeTool === DrawingToolType.FIBONACCI) {
+      return `Fibonacci (7 · ${altLabel}F): Tepe ve dip arasında sürükleyin veya iki kez tıklayın`;
+    }
+    if (activeTool === DrawingToolType.RECTANGLE) {
+      return `Arz / Talep Kutusu (8 · ${isMacPlatform ? '⌥⇧R' : 'Alt+Shift+R'}): Bölgenin köşelerini belirlemek için sürükleyin`;
+    }
+    if (activeTool === DrawingToolType.BRUSH) {
+      return 'Fırça (9): Grafik üzerinde serbest çizim yapmak için basılı tutup sürükleyin';
+    }
+    if (activeTool === DrawingToolType.LONG_POSITION) {
+      return 'Alış Pozisyonu (Long): Giriş fiyatına tıklayın, TP/SL tutamaçlarını sürükleyin';
+    }
+    if (activeTool === DrawingToolType.SHORT_POSITION) {
+      return 'Satış Pozisyonu (Short): Giriş fiyatına tıklayın, TP/SL tutamaçlarını sürükleyin';
+    }
+    if (activeTool === DrawingToolType.TEXT) {
+      return 'Metin Notu: Not eklemek için grafiğe tıklayın (Herhangi bir çizimi seçip doğrudan yazarak da Hızlı Metin ekleyebilirsiniz)';
+    }
+    if (activeTool === DrawingToolType.MEASURE) {
+      return 'Ölçüm Cetveli (0 · Shift+Tık): Fiyat farkı, % değişim ve bar sayısını ölçün';
+    }
+    return null;
+  }, [activeTool, altLabel, draftDrawing]);
+
+  const drawingTools: ReadonlyArray<{
+    readonly tool: DrawingToolType;
+    readonly icon: React.ReactNode;
+  }> = useMemo(
+    () => [
+      { tool: DrawingToolType.SELECT, icon: <MousePointer2 className="w-4 h-4" /> },
+      { tool: DrawingToolType.TRENDLINE, icon: <TrendingUp className="w-4 h-4" /> },
+      { tool: DrawingToolType.RAY, icon: <MoveUpRight className="w-4 h-4" /> },
+      { tool: DrawingToolType.HORIZONTAL, icon: <Minus className="w-4 h-4" /> },
+      { tool: DrawingToolType.VERTICAL, icon: <VerticalLineIcon className="w-4 h-4" /> },
+      { tool: DrawingToolType.CHANNEL, icon: <ParallelChannelIcon className="w-4 h-4" /> },
+      { tool: DrawingToolType.FIBONACCI, icon: <AlignJustify className="w-4 h-4" /> },
+      { tool: DrawingToolType.RECTANGLE, icon: <Square className="w-4 h-4" /> },
+      { tool: DrawingToolType.BRUSH, icon: <Brush className="w-4 h-4" /> },
+      { tool: DrawingToolType.LONG_POSITION, icon: <ArrowUpRight className="w-4 h-4" /> },
+      { tool: DrawingToolType.SHORT_POSITION, icon: <ArrowDownRight className="w-4 h-4" /> },
+      { tool: DrawingToolType.TEXT, icon: <Type className="w-4 h-4" /> },
+      { tool: DrawingToolType.MEASURE, icon: <Ruler className="w-4 h-4" /> },
+    ],
+    []
+  );
+
+  const activeIndicatorCount = activeIndicators.length;
+
+  return (
+    <div
+      ref={rootRef}
+      tabIndex={-1}
+      onMouseDown={() => window.focus()}
+      className="flex flex-col h-screen w-screen bg-[#131722] text-[#d1d4dc] overflow-hidden outline-none"
+    >
+      {/* ==================== TRADINGVIEW ÜST ARAÇ ÇUBUĞU ==================== */}
+      <header className="h-11 shrink-0 bg-[#1e222d] border-b border-[#2a2e39] px-2.5 flex items-center justify-between gap-2 z-30">
+        {/* Sol Grup: Sembol · Zaman Dilimi · Grafik Stili · Göstergeler · Geri/İleri Al */}
+        <div className="flex items-center gap-1.5 min-w-0">
+          {/* BIST Hisse Arama & Seçim Kutusu */}
+          <div className="relative" ref={stockDropdownRef}>
+            <button
+              type="button"
+              onClick={() => setStockMenuOpen((prev) => !prev)}
+              className="flex items-center gap-2 h-8 px-2.5 rounded bg-[#131722] hover:bg-[#2a2e39] border border-[#2a2e39] text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="BIST hissesi ara (Klavyeden doğrudan harf yazabilirsiniz)"
+            >
+              <Search className="w-3.5 h-3.5 text-[#787b86]" />
+              <span className="font-mono font-semibold text-sm tracking-tight">{symbol}</span>
+              <span className="text-[11px] text-[#787b86] hidden sm:inline">BIST</span>
+              <ChevronDown className="w-3.5 h-3.5 text-[#787b86]" />
+            </button>
+
+            {stockMenuOpen && (
+              <div className="absolute left-0 top-10 w-80 bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl overflow-hidden z-50">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (stockQuery.trim()) handleSelectStock(stockQuery);
+                  }}
+                  className="p-2 border-b border-[#2a2e39] flex items-center gap-2 bg-[#131722]"
+                >
+                  <Search className="w-4 h-4 text-[#787b86] shrink-0" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={stockQuery}
+                    onChange={(e) => setStockQuery(e.target.value)}
+                    placeholder="BIST kodu yazın (THYAO, FROTO, SASA)..."
+                    className="w-full bg-transparent text-xs text-[#f0f3fa] placeholder-[#787b86] outline-none font-mono uppercase"
+                  />
+                  {stockQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setStockQuery('')}
+                      className="text-[#787b86] hover:text-[#f0f3fa] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </form>
+
+                {stockQuery.trim().length >= 2 &&
+                  !DEFAULT_BIST_STOCKS.some(
+                    (s) => s.symbol === sanitizeBistSymbol(stockQuery)
+                  ) && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectStock(stockQuery)}
+                      className="w-full px-3 py-2 text-left text-xs flex items-center justify-between bg-[#2962ff]/15 hover:bg-[#2962ff]/25 text-[#f0f3fa] border-b border-[#2a2e39] cursor-pointer"
+                    >
+                      <span>
+                        <strong className="font-mono">{sanitizeBistSymbol(stockQuery)}.IS</strong>{' '}
+                        hissesini aç
+                      </span>
+                      <span className="text-[11px] text-[#787b86]">Enter</span>
+                    </button>
+                  )}
+
+                <div className="max-h-72 overflow-y-auto py-1">
+                  {filteredStocks.map((item) => {
+                    const isActive = item.symbol === symbol;
+                    return (
+                      <button
+                        key={item.symbol}
+                        type="button"
+                        onClick={() => handleSelectStock(item.symbol)}
+                        className={`w-full px-3 py-2 text-left flex items-center justify-between transition-colors cursor-pointer ${
+                          isActive
+                            ? 'bg-[#2962ff]/20 text-[#f0f3fa]'
+                            : 'hover:bg-[#2a2e39] text-[#d1d4dc]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0 pr-2">
+                          <span className="font-mono font-semibold text-xs text-[#f0f3fa]">
+                            {item.symbol}
+                          </span>
+                          <span className="text-[11px] text-[#787b86] truncate">{item.name}</span>
+                        </div>
+                        <span className="text-[11px] text-[#787b86] whitespace-nowrap shrink-0">
+                          {item.sector}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="h-5 w-px bg-[#2a2e39] shrink-0" />
+
+          {/* Zaman Dilimi Seçici */}
+          <div className="flex items-center gap-0.5 shrink-0" role="group" aria-label="Zaman dilimi">
+            {TIMEFRAME_ORDER.map((tf) => {
+              const spec = TIMEFRAME_SPECS[tf];
+              const isSelected = timeframe === tf;
+              const isTfLoading = isSelected && isLoadingData;
+              return (
+                <button
+                  key={tf}
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setTimeframe(tf);
+                    canvasRef.current?.focus({ preventScroll: true });
+                  }}
+                  aria-busy={isTfLoading}
+                  className={`h-7 px-2 text-xs font-mono font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1 ${
+                    isSelected
+                      ? 'bg-[#2962ff]/20 text-[#2962ff]'
+                      : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                  }`}
+                >
+                  <span>{spec.label}</span>
+                  {isTfLoading && <RefreshCw className="w-2.5 h-2.5 animate-spin shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="h-5 w-px bg-[#2a2e39] shrink-0" />
+
+          {/* Grafik Stili Seçici (Mum / İçi Boş / Çizgi / Alan) */}
+          <div className="relative" ref={chartStyleDropdownRef}>
+            <button
+              type="button"
+              onClick={() => setChartStyleMenuOpen((prev) => !prev)}
+              title="Grafik stili"
+              className={`flex items-center gap-1.5 h-8 px-2 rounded text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                chartStyleMenuOpen
+                  ? 'bg-[#2a2e39] text-[#f0f3fa]'
+                  : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+              }`}
+            >
+              <BarChart2 className="w-3.5 h-3.5 text-[#b2b5be]" />
+              <span className="hidden lg:inline">{CHART_STYLE_LABELS[chartStyle]}</span>
+              <ChevronDown className="w-3 h-3 text-[#787b86]" />
+            </button>
+
+            {chartStyleMenuOpen && (
+              <div className="absolute left-0 top-10 w-44 bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl py-1 z-50">
+                {(Object.values(ChartStyle) as ChartStyle[]).map((style) => (
+                  <button
+                    key={style}
+                    type="button"
+                    onClick={() => {
+                      setChartStyle(style);
+                      setChartStyleMenuOpen(false);
+                    }}
+                    className={`w-full px-3 py-1.5 text-left text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                      chartStyle === style
+                        ? 'bg-[#2962ff]/20 text-[#f0f3fa]'
+                        : 'text-[#d1d4dc] hover:bg-[#2a2e39]'
+                    }`}
+                  >
+                    <span>{CHART_STYLE_LABELS[style]}</span>
+                    {chartStyle === style && <Check className="w-3.5 h-3.5 text-[#2962ff]" />}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="h-5 w-px bg-[#2a2e39] shrink-0" />
+
+          {/* Teknik Göstergeler (TradingView Katalog Penceresi · /) */}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setIndicatorsModalOpen(true);
+            }}
+            title="Göstergeler, metrikler ve stratejiler (/)"
+            className={`flex items-center gap-1.5 h-8 px-2.5 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              indicatorsModalOpen
+                ? 'bg-[#2a2e39] text-[#f0f3fa]'
+                : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+            }`}
+          >
+            <LineChart className="w-3.5 h-3.5 text-[#2962ff]" />
+            <span>Göstergeler</span>
+            <span className="font-mono text-[11px] text-[#787b86]">
+              ({activeIndicatorCount})
+            </span>
+          </button>
+
+          {/* Çubuk Tekrarı (TradingView Bar Replay) */}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              handleToggleReplayMode();
+            }}
+            disabled={candles.length <= REPLAY_MIN_VISIBLE_BARS + 1}
+            title={
+              replayPhase === 'off'
+                ? 'Çubuk Tekrarı (Bar Replay · Geçmiş mumları adım adım oynat)'
+                : 'Çubuk Tekrarından çık ve canlı grafiğe dön'
+            }
+            className={`flex items-center gap-1.5 h-8 px-2.5 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
+              replayPhase !== 'off'
+                ? 'bg-[#2962ff]/20 text-[#2962ff] border border-[#2962ff]/40'
+                : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+            }`}
+          >
+            <Rewind className="w-3.5 h-3.5" />
+            <span>Tekrar</span>
+          </button>
+
+          <div className="h-5 w-px bg-[#2a2e39] shrink-0 hidden sm:block" />
+
+          {/* Geri Al / İleri Al (Undo / Redo) */}
+          <div className="hidden sm:flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={undoStack.length === 0}
+              title="Geri Al (Ctrl+Z)"
+              aria-label="Geri Al"
+              className="w-7 h-7 rounded flex items-center justify-center text-[#d1d4dc] hover:bg-[#2a2e39] disabled:opacity-30 disabled:hover:bg-transparent transition-colors cursor-pointer"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={redoStack.length === 0}
+              title={`İleri Al (${isMacPlatform ? '⌘⇧Z' : 'Ctrl+Y'})`}
+              aria-label="İleri Al"
+              className="w-7 h-7 rounded flex items-center justify-center text-[#d1d4dc] hover:bg-[#2a2e39] disabled:opacity-30 disabled:hover:bg-transparent transition-colors cursor-pointer"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="h-5 w-px bg-[#2a2e39] shrink-0" />
+
+          {/* Çizimleri Kaydet & Yedekle (TradingView Bulut/Yerel Kayıt Menüsü) */}
+          <div className="relative flex items-center" ref={saveDropdownRef}>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                handleManualSave();
+              }}
+              title={`Çizimleri kaydet (${cmdLabel}S) · Otomatik kayıt aktif`}
+              className="flex items-center gap-1.5 h-7 pl-2 pr-1.5 rounded-l text-xs text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5 text-[#26a69a]" />
+              <span className="hidden md:inline">Kaydet</span>
+              {drawings.length > 0 && (
+                <span className="font-mono text-[10px] text-[#787b86]">({drawings.length})</span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSaveMenuOpen((prev) => !prev)}
+              title="Kayıt ve JSON yedekleme seçenekleri"
+              aria-label="Kayıt seçenekleri"
+              className={`h-7 px-1 rounded-r flex items-center justify-center transition-colors cursor-pointer ${
+                saveMenuOpen
+                  ? 'bg-[#2a2e39] text-[#f0f3fa]'
+                  : 'text-[#787b86] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+              }`}
+            >
+              <ChevronDown className="w-3 h-3" />
+            </button>
+
+            <input
+              ref={backupFileInputRef}
+              type="file"
+              accept="application/json,.json"
+              onChange={handleImportWorkspaceFile}
+              className="hidden"
+            />
+
+            {saveMenuOpen && (
+              <div className="absolute left-0 top-9 w-64 bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl py-1.5 z-50 text-xs">
+                <div className="px-3 py-1.5 border-b border-[#2a2e39]">
+                  <div className="flex items-center justify-between text-[#f0f3fa] font-medium">
+                    <span>{symbol} Çizimleri</span>
+                    <span className="font-mono text-[11px] text-[#26a69a]">
+                      {drawings.length} adet
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#787b86] mt-0.5">
+                    {lastSavedAt
+                      ? `Son kayıt: ${lastSavedAt} · Otomatik kayıt aktif`
+                      : 'Tüm çizimler hisse bazında otomatik kaydedilir'}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleManualSave();
+                    setSaveMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 text-left flex items-center justify-between text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Save className="w-3.5 h-3.5 text-[#26a69a]" />
+                    Şimdi Kaydet
+                  </span>
+                  <span className="font-mono text-[10px] text-[#787b86]">{cmdLabel}S</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleExportWorkspace}
+                  className="w-full px-3 py-2 text-left flex items-center gap-2 text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#2962ff]" />
+                  <span>Tüm Çizimleri Yedekle (JSON)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => backupFileInputRef.current?.click()}
+                  className="w-full px-3 py-2 text-left flex items-center gap-2 text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 text-[#f59e0b]" />
+                  <span>Yedekten Geri Yükle (JSON)</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Sağ Grup: Veri Durumu · Yenile · Kısayollar · İzleme Listesi */}
+        <div className="flex items-center gap-2 shrink-0">
+          <div
+            className="flex items-center gap-1.5 text-xs whitespace-nowrap"
+            title={
+              dataWarning ??
+              'Yahoo Finance API üzerinden gerçek BIST piyasa verisi görüntüleniyor.'
+            }
+          >
+            {dataSource === DataSourceMode.LIVE ? (
+              <>
+                <Activity className="w-3.5 h-3.5 text-[#26a69a] shrink-0" />
+                <span className="font-medium text-[#26a69a]">Canlı Veri</span>
+              </>
+            ) : (
+              <>
+                <Database className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" />
+                <span className="font-medium text-[#f59e0b] hidden md:inline">
+                  Simülasyon Modu
+                </span>
+              </>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setRefreshToken((n) => n + 1)}
+            disabled={isLoadingData}
+            className="flex items-center justify-center w-8 h-8 rounded text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors disabled:opacity-50 cursor-pointer"
+            title="Canlı piyasa verisini yeniden dene"
+            aria-label="Veriyi yenile"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingData ? 'animate-spin' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            className="flex items-center gap-1.5 h-8 px-2 rounded text-xs text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Klavye Kısayolları (?)"
+            aria-label="Klavye Kısayolları"
+          >
+            <Keyboard className="w-3.5 h-3.5 text-[#787b86]" />
+            <span className="hidden lg:inline">Kısayollar</span>
+          </button>
+
+          {/* Profesyonel Çoklu Grafik Düzeni Seçici (8 Düzen + 4 BIST Şablonu + 4 Yönlü Senkronizasyon) */}
+          <LayoutSelectorMenu
+            preset={multiChart.preset}
+            syncSymbol={multiChart.syncSymbol}
+            syncTimeframe={multiChart.syncTimeframe}
+            syncCrosshair={multiChart.syncCrosshair}
+            syncTimeRange={multiChart.syncTimeRange}
+            colSplit={multiChart.colSplit}
+            rowSplit={multiChart.rowSplit}
+            onSelectPreset={handleSelectLayoutPreset}
+            onApplyTemplate={handleApplyMultiChartTemplate}
+            onResetSplits={handleResetSplits}
+            onToggleSyncSymbol={handleToggleSyncSymbol}
+            onToggleSyncTimeframe={handleToggleSyncTimeframe}
+            onToggleSyncCrosshair={handleToggleSyncCrosshair}
+            onToggleSyncTimeRange={handleToggleSyncTimeRange}
+          />
+
+          <button
+            type="button"
+            onClick={() => setWatchlistOpen((prev) => !prev)}
+            className={`flex items-center justify-center w-8 h-8 rounded transition-colors cursor-pointer ${
+              watchlistOpen
+                ? 'bg-[#2962ff]/20 text-[#2962ff]'
+                : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+            }`}
+            title="İzleme Listesi Panelini Aç / Kapa"
+            aria-label="İzleme Listesi"
+          >
+            <PanelRight className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* ==================== ANA ÇALIŞMA ALANI ==================== */}
+      <div className="flex flex-1 min-h-0 min-w-0 relative">
+        {/* SOL TRADINGVIEW ÇİZİM ARAÇLARI MENÜSÜ */}
+        <aside
+          className="w-12 shrink-0 bg-[#1e222d] border-r border-[#2a2e39] py-1.5 flex flex-col items-center justify-between z-20 overflow-y-auto"
+          aria-label="Çizim araçları"
+        >
+          <div className="flex flex-col items-center gap-0.5">
+            {drawingTools.map(({ tool, icon }) => {
+              const isSelected = activeTool === tool;
+              const badge = TOOL_SHORTCUT_BADGE[tool];
+              return (
+                <button
+                  key={tool}
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    interactionRef.current = { kind: 'idle' };
+                    setDraftDrawing(null);
+                    setActiveTool(tool);
+                    canvasRef.current?.focus({ preventScroll: true });
+                  }}
+                  title={TOOL_LABELS[tool]}
+                  aria-label={TOOL_LABELS[tool]}
+                  className={`relative w-8 h-8 rounded flex items-center justify-center transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-[#2962ff] text-white'
+                      : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                  }`}
+                >
+                  {icon}
+                  {badge && (
+                    <span
+                      className={`absolute right-0.5 bottom-0 font-mono text-[8px] leading-none pointer-events-none ${
+                        isSelected ? 'text-white/85' : 'text-[#787b86]'
+                      }`}
+                    >
+                      {badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+
+            <div className="w-6 h-px bg-[#2a2e39] my-1" />
+
+            {/* Mıknatıs Modu */}
+            <button
+              type="button"
+              onClick={() => setMagnetEnabled((prev) => !prev)}
+              title={`Mıknatıs Modu (M): ${magnetEnabled ? 'Açık (OHLC Yapışma)' : 'Kapalı'}`}
+              aria-label="Mıknatıs Modu"
+              className={`w-8 h-8 rounded flex items-center justify-center transition-colors cursor-pointer ${
+                magnetEnabled
+                  ? 'bg-[#2962ff]/25 text-[#2962ff]'
+                  : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+              }`}
+            >
+              <Magnet className="w-4 h-4" />
+            </button>
+
+            {/* Çizim Modunda Kal (Stay in Drawing Mode) */}
+            <button
+              type="button"
+              onClick={() => setStayInDrawingMode((prev) => !prev)}
+              title={`Çizim Modunda Kal: ${stayInDrawingMode ? 'Açık (Peş peşe çizim)' : 'Kapalı'}`}
+              aria-label="Çizim Modunda Kal"
+              className={`w-8 h-8 rounded flex items-center justify-center transition-colors cursor-pointer ${
+                stayInDrawingMode
+                  ? 'bg-[#2962ff]/25 text-[#2962ff]'
+                  : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+              }`}
+            >
+              <InfinityIcon className="w-4 h-4" />
+            </button>
+
+            {/* Tüm Çizimleri Kilitle */}
+            <button
+              type="button"
+              onClick={() => setDrawingsLocked((prev) => !prev)}
+              title={drawingsLocked ? 'Çizim Kilidini Aç' : 'Tüm Çizimleri Kilitle'}
+              aria-label="Çizimleri Kilitle"
+              className={`w-8 h-8 rounded flex items-center justify-center transition-colors cursor-pointer ${
+                drawingsLocked
+                  ? 'bg-[#f59e0b]/20 text-[#f59e0b]'
+                  : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+              }`}
+            >
+              {drawingsLocked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
+            </button>
+
+            {/* Çizimleri Göster / Gizle */}
+            <button
+              type="button"
+              onClick={() => setDrawingsVisible((prev) => !prev)}
+              title={drawingsVisible ? 'Çizimleri Gizle' : 'Çizimleri Göster'}
+              aria-label="Çizim görünürlüğü"
+              className={`w-8 h-8 rounded flex items-center justify-center transition-colors cursor-pointer ${
+                !drawingsVisible
+                  ? 'bg-[#2a2e39] text-[#f59e0b]'
+                  : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+              }`}
+            >
+              {drawingsVisible ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+            </button>
+          </div>
+
+          {/* Alt Kısım: Tüm Çizimleri Temizle */}
+          <div className="relative pt-1" ref={clearPopoverRef}>
+            <button
+              type="button"
+              onClick={() => {
+                if (drawings.length > 0) setClearConfirmOpen((prev) => !prev);
+              }}
+              disabled={drawings.length === 0}
+              title={`Tüm Çizimleri Temizle (${drawings.length})`}
+              aria-label="Tüm çizimleri temizle"
+              className="w-8 h-8 rounded flex items-center justify-center text-[#b2b5be] hover:bg-[#ef5350]/20 hover:text-[#ef5350] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[#b2b5be] transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+
+            {clearConfirmOpen && (
+              <div className="fixed left-14 bottom-10 w-60 bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl p-3 z-50">
+                <p className="text-xs text-[#f0f3fa] font-medium mb-1">
+                  Tüm çizimler temizlensin mi?
+                </p>
+                <p className="text-[11px] text-[#787b86] mb-3">
+                  {symbol} üzerindeki {drawings.length} adet çizim silinecek (Ctrl+Z ile geri
+                  alınabilir).
+                </p>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setClearConfirmOpen(false)}
+                    className="px-2.5 py-1 text-xs rounded text-[#d1d4dc] hover:bg-[#2a2e39] cursor-pointer"
+                  >
+                    Vazgeç
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearAllDrawings}
+                    className="px-2.5 py-1 text-xs font-medium rounded bg-[#ef5350] text-white hover:bg-[#e53935] cursor-pointer"
+                  >
+                    Temizle
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </aside>
+
+        {/* ORTA ALAN: ÇOKLU GRAFİK IZGARASI + ALT ARALIK/ÖLÇEK ÇUBUĞU */}
+        <div className="flex flex-col flex-1 min-w-0 min-h-0">
+          {/* ÇOKLU GRAFİK IZGARASI (Aktif panel her zaman aynı DOM düğümünde kalır; sürüklenebilir bölücüler) */}
+          <div
+            ref={multiGridRef}
+            style={
+              visiblePaneCount === 1 || isPaneMaximized
+                ? undefined
+                : multiChart.preset === '2h'
+                  ? {
+                      gridTemplateColumns: `${(multiChart.colSplit * 100).toFixed(2)}% 1fr`,
+                      gridTemplateRows: '1fr',
+                    }
+                  : multiChart.preset === '2v'
+                    ? {
+                        gridTemplateColumns: '1fr',
+                        gridTemplateRows: `${(multiChart.rowSplit * 100).toFixed(2)}% 1fr`,
+                      }
+                    : multiChart.preset === '3h'
+                      ? {
+                          gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                          gridTemplateRows: '1fr',
+                        }
+                      : multiChart.preset === '6'
+                        ? {
+                            gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                            gridTemplateRows: `${(multiChart.rowSplit * 100).toFixed(2)}% 1fr`,
+                          }
+                        : {
+                            gridTemplateColumns: `${(multiChart.colSplit * 100).toFixed(2)}% 1fr`,
+                            gridTemplateRows: `${(multiChart.rowSplit * 100).toFixed(2)}% 1fr`,
+                          }
+            }
+            className={
+              visiblePaneCount === 1 || isPaneMaximized
+                ? 'flex flex-1 min-w-0 min-h-0 relative'
+                : 'flex-1 min-w-0 min-h-0 grid gap-[2px] bg-[#2a2e39] relative'
+            }
+          >
+            {/* AKTİF GRAFİK CANVAS KONTEYNERİ */}
+            <main
+              ref={containerRef}
+              style={
+                visiblePaneCount > 1 && !isPaneMaximized
+                  ? getPaneGridPlacement(multiChart.preset, safeActivePaneIndex)
+                  : undefined
+              }
+              className={`min-w-0 min-h-0 relative bg-[#131722] overflow-hidden ${
+                visiblePaneCount === 1 || isPaneMaximized
+                  ? 'flex-1'
+                  : 'w-full h-full ring-1 ring-inset ring-[#2962ff]'
+              }`}
+            >
+              {/* ÇOKLU DÜZENDE AKTİF PANEL ÜST VURGU ÇİZGİSİ */}
+              {visiblePaneCount > 1 && !isPaneMaximized && (
+                <div className="absolute top-0 left-0 right-0 h-[2px] bg-[#2962ff] z-30 pointer-events-none" />
+              )}
+
+              {/* ÇOKLU DÜZENDE AKTİF PANELİ BÜYÜT / KÜÇÜLT BUTONU */}
+              {visiblePaneCount > 1 && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={() => setIsPaneMaximized((prev) => !prev)}
+                  title={
+                    isPaneMaximized
+                      ? `Çoklu grafik düzenine dön (${isMacPlatform ? '⌥Enter' : 'Alt+Enter'})`
+                      : `Aktif grafiği tam ekran büyüt (${isMacPlatform ? '⌥Enter' : 'Alt+Enter'})`
+                  }
+                  aria-label={isPaneMaximized ? 'Çoklu düzene dön' : 'Aktif grafiği büyüt'}
+                  className="absolute top-1.5 right-20 w-6 h-6 rounded bg-[#1e222d]/90 border border-[#2962ff]/50 text-[#60a5fa] hover:bg-[#2962ff] hover:text-white flex items-center justify-center transition-colors z-20 cursor-pointer"
+                >
+                  {isPaneMaximized ? (
+                    <Minimize2 className="w-3 h-3" />
+                  ) : (
+                    <Maximize2 className="w-3 h-3" />
+                  )}
+                </button>
+              )}
+
+              <canvas
+              ref={canvasRef}
+              tabIndex={0}
+              onMouseEnter={() => {
+                const activeEl = document.activeElement as HTMLElement | null;
+                if (
+                  !activeEl ||
+                  (activeEl.tagName !== 'INPUT' &&
+                    activeEl.tagName !== 'TEXTAREA' &&
+                    !activeEl.isContentEditable)
+                ) {
+                  window.focus();
+                }
+              }}
+              onMouseDown={(e) => {
+                window.focus();
+                canvasRef.current?.focus({ preventScroll: true });
+                handleCanvasMouseDown(e);
+              }}
+              onMouseMove={handleCanvasMouseMove}
+              onMouseUp={handleCanvasMouseUp}
+              onMouseLeave={handleCanvasMouseLeave}
+              onDoubleClick={handleCanvasDoubleClick}
+              onContextMenu={handleCanvasContextMenu}
+              className="outline-none"
+              style={{ width: '100%', height: '100%', display: 'block', cursor: cursorStyle }}
+            />
+
+            {/* SOL ÜST OHLCV VE İNDİKATÖR BİLGİ BANDI */}
+            {hudCandleData && (
+              <div className="absolute top-2 left-3 right-24 pointer-events-none select-none flex flex-col gap-0.5 z-10">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                  <div className="flex items-center gap-1.5">
+                    {visiblePaneCount > 1 && (
+                      <span
+                        className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-sm bg-[#2962ff] text-white font-mono text-[10px] font-bold leading-none"
+                        title={`Aktif Panel ${safeActivePaneIndex + 1} (${altLabel}${safeActivePaneIndex + 1})`}
+                      >
+                        {safeActivePaneIndex + 1}
+                      </span>
+                    )}
+                    <span className="font-semibold text-[#f0f3fa]">{stockMeta.symbol}</span>
+                    <span className="text-[#787b86]">·</span>
+                    <span className="text-[#b2b5be] hidden sm:inline">{stockMeta.name}</span>
+                    <span className="text-[#787b86] hidden sm:inline">·</span>
+                    <span className="font-mono text-[#787b86]">
+                      {TIMEFRAME_SPECS[timeframe].label}
+                    </span>
+                    {replayPhase !== 'off' && (
+                      <span className="px-1.5 py-0.5 rounded-sm bg-[#2962ff]/20 border border-[#2962ff]/50 font-mono text-[10px] font-semibold tracking-wide text-[#60a5fa]">
+                        {replayPhase === 'selecting' ? 'BAŞLANGIÇ SEÇ' : 'TEKRAR MODU'}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2.5 font-mono tabular-nums text-[12px]">
+                    <span>
+                      <span className="text-[#787b86] mr-1">A</span>
+                      <span className={hudCandleData.isUp ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
+                        {formatTryPrice(hudCandleData.candle.open)}
+                      </span>
+                    </span>
+                    <span>
+                      <span className="text-[#787b86] mr-1">Y</span>
+                      <span className={hudCandleData.isUp ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
+                        {formatTryPrice(hudCandleData.candle.high)}
+                      </span>
+                    </span>
+                    <span>
+                      <span className="text-[#787b86] mr-1">D</span>
+                      <span className={hudCandleData.isUp ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
+                        {formatTryPrice(hudCandleData.candle.low)}
+                      </span>
+                    </span>
+                    <span>
+                      <span className="text-[#787b86] mr-1">K</span>
+                      <span className={hudCandleData.isUp ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
+                        {formatTryPrice(hudCandleData.candle.close)}
+                      </span>
+                    </span>
+                    <span
+                      className={`font-medium ${
+                        hudCandleData.change >= 0 ? 'text-[#26a69a]' : 'text-[#ef5350]'
+                      }`}
+                    >
+                      {hudCandleData.change >= 0 ? '+' : ''}
+                      {formatTryPrice(hudCandleData.change)} (
+                      {hudCandleData.changePct >= 0 ? '+' : ''}
+                      {hudCandleData.changePct.toFixed(2)}%)
+                    </span>
+                    <span className="hidden xl:inline text-[#787b86]">
+                      Hacim{' '}
+                      <span className="text-[#d1d4dc]">
+                        {formatVolumeCompact(hudCandleData.candle.volume)}
+                      </span>
+                    </span>
+                  </div>
+                </div>
+
+                {/* Üst Katman Göstergeleri + Aktif Pine Script Üst Katmanları */}
+                {(activeOverlayIndicators.length > 0 || activePineOverlayOutputs.length > 0) && (
+                  <div className="flex flex-col items-start gap-0.5 mt-0.5">
+                    {activeOverlayIndicators.map((ind) => (
+                      <ChartIndicatorLegendRow
+                        key={ind.id}
+                        indicator={ind}
+                        candleIndex={hudCandleData.index}
+                        candles={displayCandles}
+                        series={indicatorSeries}
+                        onToggleVisibility={handleToggleIndicatorVisibility}
+                        onRemove={handleRemoveIndicator}
+                      />
+                    ))}
+
+                    {activePineOverlayOutputs.map((pine) => (
+                      <div
+                        key={pine.scriptId}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        className="pointer-events-auto group inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-[#131722]/75 hover:bg-[#1e222d]/95 border border-transparent hover:border-[#2a2e39] text-[11px] transition-colors"
+                      >
+                        <span className="px-1 py-0.2 rounded bg-[#2962ff]/20 text-[#60a5fa] font-mono text-[9px] font-semibold">
+                          Pine
+                        </span>
+                        <span
+                          className={
+                            pine.visible ? 'text-[#d1d4dc] font-medium' : 'text-[#787b86] line-through'
+                          }
+                        >
+                          {pine.shortTitle}
+                        </span>
+                        {pine.visible &&
+                          pine.plots.slice(0, 3).map((pl) => {
+                            const val = pl.values[hudCandleData.index];
+                            const col = pl.colors?.[hudCandleData.index] ?? pl.color;
+                            return (
+                              <span
+                                key={pl.id}
+                                className="font-mono tabular-nums text-[10px]"
+                                style={{ color: col }}
+                              >
+                                {val !== null && Number.isFinite(val) ? formatTryPrice(val) : '—'}
+                              </span>
+                            );
+                          })}
+                        <div className="inline-flex items-center gap-0.5 ml-1">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenPineScriptInEditor(pine.scriptId)}
+                            title="Pine Script kodunu düzenle"
+                            className="p-0.5 rounded text-[#787b86] hover:text-[#60a5fa] hover:bg-[#2a2e39] cursor-pointer"
+                          >
+                            <Code2 className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePineVisibility(pine.scriptId)}
+                            title={pine.visible ? 'Gizle' : 'Göster'}
+                            className="p-0.5 rounded text-[#787b86] hover:text-[#f0f3fa] hover:bg-[#2a2e39] cursor-pointer"
+                          >
+                            {pine.visible ? (
+                              <Eye className="w-3 h-3" />
+                            ) : (
+                              <EyeOff className="w-3 h-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePineFromChart(pine.scriptId)}
+                            title="Grafikten kaldır"
+                            className="p-0.5 rounded text-[#787b86] hover:text-[#ef5350] hover:bg-[#ef5350]/15 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ALT PANEL GÖSTERGELERİ ETKİLEŞİMLİ LEJANTLARI (Hacim, RSI, MACD, OBV... · Gizle 👁 · Çıkar ×) */}
+            {hudCandleData &&
+              layout.subPanes.map((pane) => (
+                <div
+                  key={pane.id}
+                  className="absolute left-2 z-10 pointer-events-none select-none max-w-[calc(100%-96px)]"
+                  style={{ top: `${pane.rect.y + 3}px` }}
+                >
+                  <ChartIndicatorLegendRow
+                    indicator={{ id: pane.id, visible: pane.visible }}
+                    candleIndex={hudCandleData.index}
+                    candles={displayCandles}
+                    series={indicatorSeries}
+                    onToggleVisibility={handleToggleIndicatorVisibility}
+                    onRemove={handleRemoveIndicator}
+                  />
+                </div>
+              ))}
+
+            {/* PINE SCRIPT ALT PANELLERİ HIZLI KONTROLLERİ (Düzenle · Gizle · Kaldır) */}
+            {layout.pineSubPanes.map((pane) => (
+              <div
+                key={pane.scriptId}
+                onMouseDown={(e) => e.stopPropagation()}
+                style={{ top: `${pane.rect.y + 3}px`, right: `${layout.priceAxisWidth + 8}px` }}
+                className="absolute z-10 flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#1e222d]/90 border border-[#2a2e39] shadow"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleOpenPineScriptInEditor(pane.scriptId)}
+                  title="Pine Script kodunu düzenle"
+                  className="p-0.5 rounded text-[#787b86] hover:text-[#60a5fa] hover:bg-[#2a2e39] cursor-pointer"
+                >
+                  <Code2 className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleTogglePineVisibility(pane.scriptId)}
+                  title={pane.visible ? 'Gizle' : 'Göster'}
+                  className="p-0.5 rounded text-[#787b86] hover:text-[#f0f3fa] hover:bg-[#2a2e39] cursor-pointer"
+                >
+                  {pane.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRemovePineFromChart(pane.scriptId)}
+                  title="Grafikten kaldır"
+                  className="p-0.5 rounded text-[#787b86] hover:text-[#ef5350] hover:bg-[#ef5350]/15 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+
+            {/* SEÇİLİ ÇİZİM YÜZER (FLOATING) ÖZELLEŞTİRME ARAÇ ÇUBUĞU */}
+            {selectedDrawing && (
+              <div
+                onMouseDown={(e) => e.stopPropagation()}
+                className="absolute top-12 left-1/2 -translate-x-1/2 bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl px-2.5 py-1.5 flex items-center gap-2 z-20"
+                role="toolbar"
+                aria-label="Çizim özelleştirme"
+              >
+                <div className="flex items-center gap-1">
+                  {DRAWING_COLORS.map((colorHex) => {
+                    const isCurrent = selectedDrawing.color === colorHex;
+                    return (
+                      <button
+                        key={colorHex}
+                        type="button"
+                        onClick={() => updateSelectedDrawing({ color: colorHex })}
+                        aria-label={`Renk ${colorHex}`}
+                        className={`w-4 h-4 rounded-sm transition-transform cursor-pointer ${
+                          isCurrent ? 'ring-2 ring-white scale-110' : 'hover:scale-110'
+                        }`}
+                        style={{ backgroundColor: colorHex }}
+                      />
+                    );
+                  })}
+                </div>
+
+                <div className="h-4 w-px bg-[#2a2e39]" />
+
+                {/* Hızlı Metin (T) ve Detaylı Metin & Hizalama Ayarları (TradingView standardı) */}
+                <button
+                  type="button"
+                  onClick={() => openQuickTextForDrawing(selectedDrawing)}
+                  title="Hızlı metin ekle / düzenle (Enter veya doğrudan yazın)"
+                  aria-label="Hızlı metin ekle"
+                  className={`w-6 h-6 rounded flex items-center justify-center transition-colors cursor-pointer ${
+                    selectedDrawing.type === DrawingToolType.TEXT || selectedDrawing.label?.text
+                      ? 'bg-[#2962ff]/20 text-[#f0f3fa] border-b-2 border-[#2962ff]'
+                      : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                  }`}
+                >
+                  <Type className="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickTextEditor(null);
+                    setTextModalDrawingId(selectedDrawing.id);
+                  }}
+                  title="Metin ayarları, hizalama, boyut ve kalın/italik (Çift tık)"
+                  aria-label="Metin ayarları"
+                  className="w-6 h-6 rounded flex items-center justify-center text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors cursor-pointer"
+                >
+                  <Settings2 className="w-3.5 h-3.5" />
+                </button>
+
+                <div className="h-4 w-px bg-[#2a2e39]" />
+
+                <div className="flex items-center gap-0.5">
+                  {STROKE_WIDTHS.map((w) => (
+                    <button
+                      key={w}
+                      type="button"
+                      onClick={() => updateSelectedDrawing({ lineWidth: w })}
+                      title={`Kalınlık ${w}px`}
+                      className={`w-6 h-6 rounded text-[11px] font-mono flex items-center justify-center transition-colors cursor-pointer ${
+                        selectedDrawing.lineWidth === w
+                          ? 'bg-[#2962ff] text-white'
+                          : 'text-[#b2b5be] hover:bg-[#2a2e39]'
+                      }`}
+                    >
+                      {w}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="h-4 w-px bg-[#2a2e39]" />
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSelectedDrawing({
+                      lineStyle:
+                        selectedDrawing.lineStyle === LineStyle.SOLID
+                          ? LineStyle.DASHED
+                          : LineStyle.SOLID,
+                    })
+                  }
+                  title="Çizgi stili (Düz / Kesikli)"
+                  className="h-6 px-2 rounded text-[11px] text-[#d1d4dc] hover:bg-[#2a2e39] transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  {selectedDrawing.lineStyle === LineStyle.SOLID ? 'Düz' : 'Kesikli'}
+                </button>
+
+                <div className="h-4 w-px bg-[#2a2e39]" />
+
+                <button
+                  type="button"
+                  onClick={() => cloneDrawingById(selectedDrawing.id)}
+                  title="Çizimi klonla (veya Ctrl+Sürükle)"
+                  className="w-6 h-6 rounded flex items-center justify-center text-[#d1d4dc] hover:bg-[#2a2e39] cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => deleteDrawingById(selectedDrawing.id)}
+                  title="Çizimi sil (Delete)"
+                  className="w-6 h-6 rounded flex items-center justify-center text-[#ef5350] hover:bg-[#ef5350]/20 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* SAĞ TIK TRADINGVIEW BAĞLAM MENÜSÜ */}
+            {contextMenu && (
+              <div
+                ref={contextMenuRef}
+                onMouseDown={(e) => e.stopPropagation()}
+                className="absolute w-56 bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl py-1 text-xs z-40"
+                style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+              >
+                {contextMenu.targetDrawingId ? (
+                  <>
+                    <ContextMenuItem
+                      label="Hızlı Metin Ekle / Düzenle"
+                      shortcut="Enter"
+                      onClick={() => {
+                        const found = projectedDrawings.find(
+                          (d) => d.id === contextMenu.targetDrawingId
+                        );
+                        if (found) openQuickTextForDrawing(found);
+                        setContextMenu(null);
+                      }}
+                    />
+                    <ContextMenuItem
+                      label="Metin & Hizalama Ayarları..."
+                      shortcut="Çift Tık"
+                      onClick={() => {
+                        setTextModalDrawingId(contextMenu.targetDrawingId!);
+                        setContextMenu(null);
+                      }}
+                    />
+                    <div className="my-1 border-t border-[#2a2e39]" />
+                    <ContextMenuItem
+                      label="Klonla"
+                      shortcut="Ctrl+Sürükle"
+                      onClick={() => {
+                        cloneDrawingById(contextMenu.targetDrawingId!);
+                        setContextMenu(null);
+                      }}
+                    />
+                    <ContextMenuItem
+                      label="Öne Getir"
+                      onClick={() => {
+                        reorderDrawing(contextMenu.targetDrawingId!, 'front');
+                        setContextMenu(null);
+                      }}
+                    />
+                    <ContextMenuItem
+                      label="Arkaya Gönder"
+                      onClick={() => {
+                        reorderDrawing(contextMenu.targetDrawingId!, 'back');
+                        setContextMenu(null);
+                      }}
+                    />
+                    <div className="my-1 border-t border-[#2a2e39]" />
+                    <ContextMenuItem
+                      label="Sil"
+                      shortcut="Delete"
+                      danger
+                      onClick={() => {
+                        deleteDrawingById(contextMenu.targetDrawingId!);
+                        setContextMenu(null);
+                      }}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <ContextMenuItem
+                      label={`Yatay Çizgi (₺${formatTryPrice(contextMenu.chartPoint.price)})`}
+                      shortcut="Alt+H"
+                      onClick={() => {
+                        const hLine: DrawingObject = {
+                          id: createUniqueId(),
+                          type: DrawingToolType.HORIZONTAL,
+                          price: Math.max(0.01, contextMenu.chartPoint.price),
+                          color: DEFAULT_TOOL_COLOR[DrawingToolType.HORIZONTAL],
+                          lineWidth: 2,
+                          lineStyle: LineStyle.SOLID,
+                        };
+                        commitDrawings((prev) => [...prev, hLine]);
+                        setSelectedDrawingId(hLine.id);
+                        setContextMenu(null);
+                      }}
+                    />
+                    <ContextMenuItem
+                      label="Dikey Çizgi Ekle"
+                      shortcut="Alt+V"
+                      onClick={() => {
+                        const vLine: DrawingObject = stampDrawingTimestamps(
+                          {
+                            id: createUniqueId(),
+                            type: DrawingToolType.VERTICAL,
+                            index: Math.round(contextMenu.chartPoint.index),
+                            color: DEFAULT_TOOL_COLOR[DrawingToolType.VERTICAL],
+                            lineWidth: 1,
+                            lineStyle: LineStyle.DASHED,
+                          },
+                          displayCandles,
+                          stepSeconds
+                        );
+                        commitDrawings((prev) => [...prev, vLine]);
+                        setSelectedDrawingId(vLine.id);
+                        setContextMenu(null);
+                      }}
+                    />
+                    <div className="my-1 border-t border-[#2a2e39]" />
+                    <ContextMenuItem
+                      label="Buradan Çubuk Tekrarı Başlat"
+                      onClick={() => {
+                        const targetIdx = Math.round(contextMenu.chartPoint.index);
+                        handleCommitReplayCut(targetIdx);
+                        setContextMenu(null);
+                      }}
+                    />
+                    <ContextMenuItem
+                      label="Tarihe Git..."
+                      shortcut={isMacPlatform ? '⌥G' : 'Alt+G'}
+                      onClick={() => {
+                        setGoToDateOpen(true);
+                        setContextMenu(null);
+                      }}
+                    />
+                    <ContextMenuItem
+                      label="Görünümü Sıfırla"
+                      shortcut="Alt+R"
+                      onClick={() => {
+                        setViewport((prev) => ({
+                          ...INITIAL_VIEWPORT,
+                          logScale: prev.logScale,
+                          percentScale: prev.percentScale,
+                        }));
+                        setContextMenu(null);
+                      }}
+                    />
+                    <ContextMenuItem
+                      label={viewport.logScale ? 'Lineer Ölçeğe Geç' : 'Logaritmik Ölçek'}
+                      shortcut="Alt+L"
+                      onClick={() => {
+                        setViewport((prev) => ({ ...prev, logScale: !prev.logScale }));
+                        setContextMenu(null);
+                      }}
+                    />
+                    <ContextMenuItem
+                      label={drawingsVisible ? 'Tüm Çizimleri Gizle' : 'Tüm Çizimleri Göster'}
+                      onClick={() => {
+                        setDrawingsVisible((prev) => !prev);
+                        setContextMenu(null);
+                      }}
+                    />
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* ÇİZİM ÜZERİNDE HIZLI METİN SATIR İÇİ DÜZENLEYİCİ (TradingView "|Metin ekle") */}
+            {quickTextEditor && (
+              <div
+                onMouseDown={(e) => e.stopPropagation()}
+                className="absolute bg-[#1e222d] border border-[#2962ff] rounded-md shadow-2xl p-1.5 flex items-center gap-1.5 z-30"
+                style={{ left: `${quickTextEditor.screenX}px`, top: `${quickTextEditor.screenY}px` }}
+              >
+                <input
+                  ref={quickTextInputRef}
+                  type="text"
+                  value={quickTextEditor.value}
+                  onChange={(e) =>
+                    setQuickTextEditor((prev) => (prev ? { ...prev, value: e.target.value } : null))
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitQuickTextEditor();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setQuickTextEditor(null);
+                      canvasRef.current?.focus({ preventScroll: true });
+                    }
+                  }}
+                  placeholder="Metin ekle..."
+                  className="w-44 bg-[#131722] border border-[#2a2e39] rounded px-2 py-1 text-xs text-[#f0f3fa] placeholder-[#787b86] outline-none focus:border-[#2962ff]"
+                />
+                <button
+                  type="button"
+                  onClick={commitQuickTextEditor}
+                  className="px-2 py-1 rounded bg-[#2962ff] hover:bg-[#1e53e5] text-white text-xs font-medium cursor-pointer"
+                >
+                  Tamam
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = quickTextEditor.drawingId;
+                    commitQuickTextEditor();
+                    setTextModalDrawingId(id);
+                  }}
+                  title="Detaylı metin ve hizalama ayarları"
+                  aria-label="Detaylı ayarlar"
+                  className="p-1 rounded text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
+                >
+                  <Settings2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickTextEditor(null);
+                    canvasRef.current?.focus({ preventScroll: true });
+                  }}
+                  className="p-1 rounded text-[#787b86] hover:text-[#f0f3fa] cursor-pointer"
+                  aria-label="İptal"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* METİN NOTU SATIR İÇİ DÜZENLEYİCİ */}
+            {textEditor && (
+              <div
+                onMouseDown={(e) => e.stopPropagation()}
+                className="absolute bg-[#1e222d] border border-[#2962ff] rounded-md shadow-2xl p-2 flex items-center gap-1.5 z-30"
+                style={{ left: `${textEditor.screenX}px`, top: `${textEditor.screenY}px` }}
+              >
+                <input
+                  ref={textInputRef}
+                  type="text"
+                  value={textEditor.value}
+                  onChange={(e) =>
+                    setTextEditor((prev) => (prev ? { ...prev, value: e.target.value } : null))
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitTextEditor();
+                    } else if (e.key === 'Escape') {
+                      setTextEditor(null);
+                      canvasRef.current?.focus({ preventScroll: true });
+                    }
+                  }}
+                  placeholder="Grafik notu yazın..."
+                  className="w-44 bg-[#131722] border border-[#2a2e39] rounded px-2 py-1 text-xs text-[#f0f3fa] placeholder-[#787b86] outline-none focus:border-[#2962ff]"
+                />
+                <button
+                  type="button"
+                  onClick={commitTextEditor}
+                  className="px-2 py-1 rounded bg-[#2962ff] hover:bg-[#1e53e5] text-white text-xs font-medium cursor-pointer"
+                >
+                  Kaydet
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTextEditor(null)}
+                  className="p-1 rounded text-[#787b86] hover:text-[#f0f3fa] cursor-pointer"
+                  aria-label="İptal"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* ÇUBUK TEKRARI (BAR REPLAY) YÜZEN KONTROL PANELİ */}
+            {replayPhase !== 'off' && (
+              <ReplayControlBar
+                phase={replayPhase}
+                currentIndex={replayIndex}
+                totalCount={candles.length}
+                currentTimestamp={candles[replayIndex]?.time ?? null}
+                timeframe={timeframe}
+                speed={replaySpeed}
+                onStartSelecting={handleStartReplaySelecting}
+                onStepBack={handleReplayStepBack}
+                onTogglePlay={handleReplayTogglePlay}
+                onStepForward={handleReplayStepForward}
+                onChangeSpeed={setReplaySpeed}
+                onScrubToIndex={handleReplayScrub}
+                onRandomPoint={handleReplayRandom}
+                onJumpToLive={() => exitReplayMode()}
+                onClose={() => exitReplayMode()}
+              />
+            )}
+
+            {/* ÇİZİM ARACI AKTİFKEN ALT REHBER BİLGİSİ */}
+            {activeStepHint && (
+              <div className="absolute bottom-9 left-3 bg-[#1e222d]/95 border border-[#2a2e39] rounded px-2.5 py-1 text-[11px] text-[#d1d4dc] pointer-events-none z-10">
+                {activeStepHint}
+              </div>
+            )}
+
+            {/* PINE SCRIPT V6 BİLGİ TABLOLARI (table.new / table.cell / table.merge_cells) */}
+            {visiblePineTables.length > 0 && <PineTableOverlay tables={visiblePineTables} />}
+
+            {/* PINE SCRIPT V6 ETİKET ÜZERİNE GELİNCE AYRINTI İPUCU (label.new tooltip) */}
+            {hoveredPineLabelTooltip && (
+              <div
+                style={{
+                  left: `${hoveredPineLabelTooltip.screenX}px`,
+                  top: `${Math.max(12, hoveredPineLabelTooltip.screenY - 10)}px`,
+                }}
+                className="absolute -translate-y-full z-25 max-w-[260px] px-2.5 py-1.5 rounded-md bg-[#1e222d]/95 border border-[#363a45] shadow-2xl text-[11px] leading-snug text-[#f0f3fa] whitespace-pre-line pointer-events-none"
+              >
+                {hoveredPineLabelTooltip.label.tooltip}
+              </div>
+            )}
+
+            {/* ANLIK KISAYOL GERİ BİLDİRİM BİLGİSİ */}
+            {shortcutToast && (
+              <div className="absolute bottom-9 right-24 bg-[#2962ff] text-white rounded px-3 py-1 text-xs font-medium shadow-lg pointer-events-none z-20">
+                {shortcutToast}
+              </div>
+            )}
+
+            {/* ZAMAN DİLİMİ / HİSSE YÜKLEME GÖSTERGESİ */}
+            {isLoadingData && (
+              <>
+                <div
+                  className="absolute top-0 left-0 right-0 h-[2px] bg-[#2962ff]/20 overflow-hidden pointer-events-none z-30"
+                  aria-hidden="true"
+                >
+                  <div className="h-full bg-[#2962ff] tv-loading-bar" />
+                </div>
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="absolute inset-0 bg-[#131722]/60 backdrop-blur-[1px] flex items-center justify-center z-20"
+                >
+                  <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-md bg-[#1e222d] border border-[#2a2e39] shadow-2xl text-xs text-[#f0f3fa]">
+                    <RefreshCw className="w-4 h-4 animate-spin text-[#2962ff] shrink-0" />
+                    <span className="font-mono font-semibold text-[#f0f3fa]">{symbol}</span>
+                    <span className="text-[#787b86]">·</span>
+                    <span className="font-mono text-[#2962ff] font-medium">
+                      {TIMEFRAME_SPECS[timeframe].label}
+                    </span>
+                    <span className="text-[#d1d4dc]">verileri yükleniyor...</span>
+                  </div>
+                </div>
+              </>
+            )}
+            </main>
+
+            {/* YARDIMCI ÇOKLU GRAFİK PANELLERİ (8 Düzen: 1×2, 2×1, 1+2, 1/2, 1×3, 2×2, 2×3) */}
+            {visiblePaneCount > 1 &&
+              !isPaneMaximized &&
+              Array.from({ length: visiblePaneCount }, (_, slotIdx) => {
+                if (slotIdx === safeActivePaneIndex) return null;
+                const paneCfg = multiChart.panes[slotIdx];
+                if (!paneCfg) return null;
+                const replayCutTs =
+                  isReplaySliced && paneCfg.symbol === symbol
+                    ? (displayCandles[displayCandles.length - 1]?.time ?? null)
+                    : null;
+
+                return (
+                  <div
+                    key={slotIdx}
+                    style={getPaneGridPlacement(multiChart.preset, slotIdx)}
+                    className="min-w-0 min-h-0 w-full h-full"
+                  >
+                    <SecondaryChartPane
+                      paneIndex={slotIdx}
+                      config={paneCfg}
+                      activeIndicators={activeIndicators}
+                      drawingsVisible={drawingsVisible}
+                      drawingsRevision={drawingsRevision}
+                      refreshToken={refreshToken}
+                      syncedTimestamp={
+                        multiChart.syncCrosshair
+                          ? (activePaneHoverTimestamp ?? externalHoverTimestamp)
+                          : null
+                      }
+                      syncedTimeRange={multiChart.syncTimeRange ? syncedTimeRange : null}
+                      replayCutTimestamp={replayCutTs}
+                      onActivate={handleActivatePane}
+                      onChangeSymbol={handleSecondarySymbolChange}
+                      onChangeTimeframe={handleSecondaryTimeframeChange}
+                      onSwapWithActive={handleSwapPaneWithActive}
+                      onMaximizePane={handleMaximizePane}
+                      onHoverTimestamp={(ts) => {
+                        if (multiChart.syncCrosshair) {
+                          setExternalHoverTimestamp(ts);
+                        }
+                      }}
+                      onPublishTimeRange={handlePublishSecondaryTimeRange}
+                    />
+                  </div>
+                );
+              })}
+
+            {/* SÜRÜKLENEBİLİR ÇOKLU PANEL BÖLÜCÜLERİ (Yatay / Dikey / 4 Yönlü Merkez) */}
+            {visiblePaneCount > 1 && !isPaneMaximized && (
+              <>
+                {(multiChart.preset === '2h' ||
+                  multiChart.preset === '3' ||
+                  multiChart.preset === '3t' ||
+                  multiChart.preset === '4') && (
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Sütun oranını ayarla"
+                    onMouseDown={(e) => handleStartSplitterDrag('col', e)}
+                    onDoubleClick={handleResetSplits}
+                    title="Panel genişliğini sürükleyerek ayarla (Çift tık: %50 sıfırla)"
+                    style={{
+                      left: `${(multiChart.colSplit * 100).toFixed(2)}%`,
+                      top:
+                        multiChart.preset === '3t'
+                          ? `${(multiChart.rowSplit * 100).toFixed(2)}%`
+                          : '0%',
+                      bottom: '0%',
+                    }}
+                    className="group absolute -translate-x-1/2 w-2.5 z-30 cursor-col-resize flex items-stretch justify-center"
+                  >
+                    <div
+                      className={`w-[2px] h-full transition-colors ${
+                        activeSplitterAxis === 'col' || activeSplitterAxis === 'both'
+                          ? 'bg-[#2962ff]'
+                          : 'bg-transparent group-hover:bg-[#2962ff]/80'
+                      }`}
+                    />
+                  </div>
+                )}
+
+                {(multiChart.preset === '2v' ||
+                  multiChart.preset === '3' ||
+                  multiChart.preset === '3t' ||
+                  multiChart.preset === '4' ||
+                  multiChart.preset === '6') && (
+                  <div
+                    role="separator"
+                    aria-orientation="horizontal"
+                    aria-label="Satır oranını ayarla"
+                    onMouseDown={(e) => handleStartSplitterDrag('row', e)}
+                    onDoubleClick={handleResetSplits}
+                    title="Panel yüksekliğini sürükleyerek ayarla (Çift tık: %50 sıfırla)"
+                    style={{
+                      top: `${(multiChart.rowSplit * 100).toFixed(2)}%`,
+                      left:
+                        multiChart.preset === '3'
+                          ? `${(multiChart.colSplit * 100).toFixed(2)}%`
+                          : '0%',
+                      right: '0%',
+                    }}
+                    className="group absolute -translate-y-1/2 h-2.5 z-30 cursor-row-resize flex items-center justify-stretch"
+                  >
+                    <div
+                      className={`h-[2px] w-full transition-colors ${
+                        activeSplitterAxis === 'row' || activeSplitterAxis === 'both'
+                          ? 'bg-[#2962ff]'
+                          : 'bg-transparent group-hover:bg-[#2962ff]/80'
+                      }`}
+                    />
+                  </div>
+                )}
+
+                {multiChart.preset === '4' && (
+                  <div
+                    role="separator"
+                    aria-label="4 paneli birlikte boyutlandır"
+                    onMouseDown={(e) => handleStartSplitterDrag('both', e)}
+                    onDoubleClick={handleResetSplits}
+                    title="4 paneli birlikte boyutlandır (Çift tık: %50 sıfırla)"
+                    style={{
+                      left: `${(multiChart.colSplit * 100).toFixed(2)}%`,
+                      top: `${(multiChart.rowSplit * 100).toFixed(2)}%`,
+                    }}
+                    className="group absolute -translate-x-1/2 -translate-y-1/2 w-4 h-4 z-40 cursor-move flex items-center justify-center"
+                  >
+                    <div
+                      className={`w-2 h-2 rounded-full border transition-all ${
+                        activeSplitterAxis === 'both'
+                          ? 'bg-[#2962ff] border-white scale-125'
+                          : 'bg-[#2a2e39] border-[#787b86]/70 group-hover:bg-[#2962ff] group-hover:border-white group-hover:scale-125'
+                      }`}
+                    />
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* ==================== PINE SCRIPT V5 EDİTÖR ÇEKMECESİ ==================== */}
+          {pineEditorOpen && (
+            <PineEditorDrawer
+              scripts={pineScripts}
+              activeScriptId={activePineScript?.id ?? ''}
+              draftCode={pineDraftCode}
+              isDirty={isPineDraftDirty}
+              compiledPreview={pineEditorPreview}
+              isMacPlatform={isMacPlatform}
+              height={pineDrawerHeight}
+              onResizeHeight={setPineDrawerHeight}
+              onSelectScript={handleSelectPineScript}
+              onChangeDraftCode={setPineDraftCode}
+              onSaveScript={handleSavePineScript}
+              onApplyToChart={handleApplyPineToChart}
+              onRemoveFromChart={handleRemovePineFromChart}
+              onToggleScriptVisibility={handleTogglePineVisibility}
+              onCreateFromTemplate={handleCreatePineFromTemplate}
+              onDeleteScript={handleDeletePineScript}
+              onClose={() => setPineEditorOpen(false)}
+            />
+          )}
+
+          {/* ==================== TRADINGVIEW ALT ARALIK & ÖLÇEK ÇUBUĞU ==================== */}
+          <footer className="h-7 shrink-0 bg-[#1e222d] border-t border-[#2a2e39] px-3 flex items-center justify-between gap-4 text-[11px] select-none z-20">
+            {/* Sol: Hızlı Tarih Aralığı Butonları + Tarihe Git (⌥G) + Pine Editör (⌥P) */}
+            <div className="flex items-center gap-1 overflow-x-auto">
+              {BOTTOM_RANGE_PRESETS.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => handleApplyRangePreset(preset)}
+                  className="px-1.5 py-0.5 rounded font-mono text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {preset.label}
+                </button>
+              ))}
+              <div className="h-3.5 w-px bg-[#2a2e39] mx-1 shrink-0" />
+              <button
+                type="button"
+                onClick={() => setGoToDateOpen(true)}
+                title={`Tarihe git (${isMacPlatform ? '⌥G' : 'Alt+G'})`}
+                aria-label="Tarihe git"
+                className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Calendar className="w-3.5 h-3.5" />
+              </button>
+              <div className="h-3.5 w-px bg-[#2a2e39] mx-1 shrink-0" />
+              <button
+                type="button"
+                onClick={() => setPineEditorOpen((prev) => !prev)}
+                title={`Pine Script v5 Editörünü Aç / Kapat (${isMacPlatform ? '⌥P' : 'Alt+P'})`}
+                aria-label="Pine Editör"
+                className={`flex items-center gap-1.5 px-2 py-0.5 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  pineEditorOpen
+                    ? 'bg-[#2962ff]/20 text-[#60a5fa] font-semibold'
+                    : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                }`}
+              >
+                <Code2 className="w-3.5 h-3.5" />
+                <span>Pine Editör</span>
+                {compiledPineOutputs.length > 0 && (
+                  <span className="px-1 py-0.2 rounded-sm bg-[#26a69a]/20 text-[#26a69a] font-mono text-[9px] font-bold">
+                    {compiledPineOutputs.length}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            {/* Sağ: İstanbul Saati + Yüzde + Log + Oto Ölçek */}
+            <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums">
+              <span className="text-[#787b86] hidden sm:inline">{clockText} (UTC+3)</span>
+              <div className="h-3.5 w-px bg-[#2a2e39] hidden sm:block" />
+
+              <button
+                type="button"
+                onClick={() =>
+                  setViewport((prev) => ({ ...prev, percentScale: !prev.percentScale }))
+                }
+                title="Yüzde Ölçeği (%)"
+                className={`px-1.5 py-0.5 rounded transition-colors cursor-pointer ${
+                  viewport.percentScale
+                    ? 'bg-[#2962ff]/20 text-[#2962ff] font-semibold'
+                    : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                }`}
+              >
+                %
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setViewport((prev) => ({ ...prev, logScale: !prev.logScale }))}
+                title="Logaritmik Fiyat Ölçeği (Alt+L)"
+                className={`px-1.5 py-0.5 rounded transition-colors cursor-pointer ${
+                  viewport.logScale
+                    ? 'bg-[#2962ff]/20 text-[#2962ff] font-semibold'
+                    : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                }`}
+              >
+                log
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setViewport((prev) => ({ ...prev, autoScale: !prev.autoScale }))}
+                title="Otomatik Ölçek (Veriyi Ekrana Sığdır)"
+                className={`px-1.5 py-0.5 rounded transition-colors cursor-pointer ${
+                  viewport.autoScale
+                    ? 'bg-[#2962ff]/20 text-[#2962ff] font-semibold'
+                    : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                }`}
+              >
+                oto
+              </button>
+            </div>
+          </footer>
+        </div>
+
+        {/* SAĞ DARALTILABİLİR KATEGORİLİ İZLEME LİSTESİ (WATCHLIST) */}
+        {watchlistOpen && (
+          <WatchlistSidebar
+            categories={watchlistCategories}
+            activeCategoryId={activeCategoryId}
+            activeSymbol={symbol}
+            activeCandles={displayCandles}
+            addPromptTrigger={watchlistAddTrigger}
+            onSelectCategory={setActiveCategoryId}
+            onToggleCollapseCategory={handleToggleCollapseCategory}
+            onCreateCategory={handleCreateCategory}
+            onRenameCategory={handleRenameCategory}
+            onDeleteCategory={handleDeleteCategory}
+            onSelectSymbol={handleSelectStock}
+            onAddSymbolToCategory={handleAddSymbolToCategory}
+            onRemoveSymbolFromCategory={handleRemoveSymbolFromCategory}
+            onMoveSymbolCategory={handleMoveSymbolCategory}
+          />
+        )}
+      </div>
+
+      {/* GÖSTERGELER, METRİKLER VE STRATEJİLER PENCERESİ */}
+      <IndicatorsModal
+        open={indicatorsModalOpen}
+        activeIndicators={activeIndicators}
+        favoriteIndicators={favoriteIndicators}
+        onClose={() => setIndicatorsModalOpen(false)}
+        onToggleIndicator={handleToggleIndicator}
+        onToggleVisibility={handleToggleIndicatorVisibility}
+        onRemoveIndicator={handleRemoveIndicator}
+        onClearAllIndicators={handleClearAllIndicators}
+        onToggleFavorite={handleToggleFavoriteIndicator}
+      />
+
+      {/* ÇİZİM METİN & HİZALAMA AYARLARI PENCERESİ (TRADINGVIEW STİLİ) */}
+      <DrawingTextModal
+        drawing={textModalDrawing}
+        onClose={() => setTextModalDrawingId(null)}
+        onSaveLabel={handleSaveDrawingLabel}
+        onSaveTextDrawing={handleSaveTextDrawing}
+      />
+
+      {/* TARİHE GİT PENCERESİ (TRADINGVIEW ⌥G / ALT+G) */}
+      <GoToDateModal
+        open={goToDateOpen}
+        candles={displayCandles}
+        timeframe={timeframe}
+        isMacPlatform={isMacPlatform}
+        onClose={() => {
+          setGoToDateOpen(false);
+          canvasRef.current?.focus({ preventScroll: true });
+        }}
+        onGoToTimestamp={handleGoToTimestamp}
+        onGoToRange={handleGoToRange}
+      />
+
+      {/* KLAVYE KISAYOLLARI PENCERESİ */}
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+    </div>
+  );
+}
+
+function interpolateLinePrice(p1: ChartPoint, p2: ChartPoint, targetIndex: number): number {
+  const dx = p2.index - p1.index;
+  if (Math.abs(dx) < 1e-6) return p1.price;
+  const t = (targetIndex - p1.index) / dx;
+  return p1.price + t * (p2.price - p1.price);
+}
+
+interface LegendValueToken {
+  readonly label?: string;
+  readonly value: string;
+  readonly color: string;
+}
+
+function getIndicatorLegendTokens(
+  id: IndicatorId,
+  idx: number,
+  candles: ReadonlyArray<Candle>,
+  series: IndicatorSeries
+): ReadonlyArray<LegendValueToken> {
+  const def = INDICATOR_MAP[id];
+  const color = def.color;
+
+  switch (id) {
+    case IndicatorId.EMA9: {
+      const v = series.ema9[idx];
+      return v !== null && v !== undefined ? [{ value: formatTryPrice(v), color }] : [];
+    }
+    case IndicatorId.EMA20: {
+      const v = series.ema20[idx];
+      return v !== null && v !== undefined ? [{ value: formatTryPrice(v), color }] : [];
+    }
+    case IndicatorId.EMA50: {
+      const v = series.ema50[idx];
+      return v !== null && v !== undefined ? [{ value: formatTryPrice(v), color }] : [];
+    }
+    case IndicatorId.EMA100: {
+      const v = series.ema100[idx];
+      return v !== null && v !== undefined ? [{ value: formatTryPrice(v), color }] : [];
+    }
+    case IndicatorId.SMA200: {
+      const v = series.sma200[idx];
+      return v !== null && v !== undefined ? [{ value: formatTryPrice(v), color }] : [];
+    }
+    case IndicatorId.VWAP: {
+      const v = series.vwap[idx];
+      return v !== null && v !== undefined ? [{ value: formatTryPrice(v), color }] : [];
+    }
+    case IndicatorId.PSAR: {
+      const v = series.psar[idx];
+      return v !== null && v !== undefined ? [{ value: formatTryPrice(v), color }] : [];
+    }
+    case IndicatorId.BOLLINGER: {
+      const pt = series.bollinger[idx];
+      if (!pt || pt.upper === null || pt.middle === null || pt.lower === null) return [];
+      return [
+        { label: 'Ü', value: formatTryPrice(pt.upper), color: '#26c6da' },
+        { label: 'O', value: formatTryPrice(pt.middle), color: '#fb8c00' },
+        { label: 'A', value: formatTryPrice(pt.lower), color: '#26c6da' },
+      ];
+    }
+    case IndicatorId.SUPERTREND: {
+      const pt = series.supertrend[idx];
+      if (!pt || pt.value === null) return [];
+      return [
+        {
+          value: formatTryPrice(pt.value),
+          color: pt.direction === 'up' ? '#26a69a' : '#ef5350',
+        },
+      ];
+    }
+    case IndicatorId.ICHIMOKU: {
+      const pt = series.ichimoku[idx];
+      if (!pt) return [];
+      const out: LegendValueToken[] = [];
+      if (pt.conversion !== null) out.push({ label: 'T', value: formatTryPrice(pt.conversion), color: '#2962ff' });
+      if (pt.base !== null) out.push({ label: 'K', value: formatTryPrice(pt.base), color: '#ef5350' });
+      if (pt.spanA !== null) out.push({ label: 'A', value: formatTryPrice(pt.spanA), color: '#26a69a' });
+      if (pt.spanB !== null) out.push({ label: 'B', value: formatTryPrice(pt.spanB), color: '#ef5350' });
+      return out;
+    }
+    case IndicatorId.DONCHIAN: {
+      const pt = series.donchian[idx];
+      if (!pt || pt.upper === null || pt.lower === null) return [];
+      return [
+        { label: 'Ü', value: formatTryPrice(pt.upper), color: '#60a5fa' },
+        { label: 'A', value: formatTryPrice(pt.lower), color: '#60a5fa' },
+      ];
+    }
+    case IndicatorId.FVG: {
+      return [{ value: `${series.fvgZones.length} bölge`, color: '#34d399' }];
+    }
+    case IndicatorId.VOLUME: {
+      const c = candles[idx];
+      if (!c) return [];
+      const out: LegendValueToken[] = [
+        {
+          value: formatVolumeCompact(c.volume),
+          color: c.close >= c.open ? '#26a69a' : '#ef5350',
+        },
+      ];
+      const ma = series.volumeMa20[idx];
+      if (ma !== null && ma !== undefined) {
+        out.push({ label: 'MA', value: formatVolumeCompact(ma), color: '#f59e0b' });
+      }
+      return out;
+    }
+    case IndicatorId.RSI14: {
+      const v = series.rsi14[idx];
+      if (v === null || v === undefined) return [];
+      return [
+        {
+          value: v.toFixed(2),
+          color: v >= 70 ? '#ef5350' : v <= 30 ? '#26a69a' : '#a78bfa',
+        },
+      ];
+    }
+    case IndicatorId.MACD: {
+      const pt = series.macd[idx];
+      if (!pt) return [];
+      const out: LegendValueToken[] = [];
+      if (pt.macd !== null) out.push({ value: pt.macd.toFixed(2), color: '#2962ff' });
+      if (pt.signal !== null) out.push({ label: 'S', value: pt.signal.toFixed(2), color: '#f59e0b' });
+      if (pt.histogram !== null) {
+        out.push({
+          label: 'H',
+          value: `${pt.histogram >= 0 ? '+' : ''}${pt.histogram.toFixed(2)}`,
+          color: pt.histogram >= 0 ? '#26a69a' : '#ef5350',
+        });
+      }
+      return out;
+    }
+    case IndicatorId.STOCH_RSI: {
+      const pt = series.stochRsi[idx];
+      if (!pt) return [];
+      const out: LegendValueToken[] = [];
+      if (pt.k !== null) out.push({ label: '%K', value: pt.k.toFixed(1), color: '#38bdf8' });
+      if (pt.d !== null) out.push({ label: '%D', value: pt.d.toFixed(1), color: '#f59e0b' });
+      return out;
+    }
+    case IndicatorId.OBV: {
+      const v = series.obv[idx];
+      if (v === null || v === undefined) return [];
+      const formatted = v < 0 ? `-${formatVolumeCompact(Math.abs(v))}` : formatVolumeCompact(v);
+      return [{ value: formatted, color: '#2dd4bf' }];
+    }
+    case IndicatorId.ATR14: {
+      const v = series.atr14[idx];
+      return v !== null && v !== undefined ? [{ value: v.toFixed(2), color: '#f97316' }] : [];
+    }
+    case IndicatorId.CCI20: {
+      const v = series.cci20[idx];
+      if (v === null || v === undefined) return [];
+      return [
+        {
+          value: v.toFixed(1),
+          color: v >= 100 ? '#ef5350' : v <= -100 ? '#26a69a' : '#06b6d4',
+        },
+      ];
+    }
+    case IndicatorId.MFI14: {
+      const v = series.mfi14[idx];
+      if (v === null || v === undefined) return [];
+      return [
+        {
+          value: v.toFixed(1),
+          color: v >= 80 ? '#ef5350' : v <= 20 ? '#26a69a' : '#10b981',
+        },
+      ];
+    }
+    case IndicatorId.ADX14: {
+      const pt = series.adx14[idx];
+      if (!pt) return [];
+      const out: LegendValueToken[] = [];
+      if (pt.adx !== null) out.push({ value: pt.adx.toFixed(1), color: '#f43f5e' });
+      if (pt.pdi !== null) out.push({ label: '+DI', value: pt.pdi.toFixed(1), color: '#26a69a' });
+      if (pt.mdi !== null) out.push({ label: '-DI', value: pt.mdi.toFixed(1), color: '#ef5350' });
+      return out;
+    }
+    default:
+      return [];
+  }
+}
+
+interface ChartIndicatorLegendRowProps {
+  readonly indicator: ActiveIndicator;
+  readonly candleIndex: number;
+  readonly candles: ReadonlyArray<Candle>;
+  readonly series: IndicatorSeries;
+  readonly onToggleVisibility: (id: IndicatorId) => void;
+  readonly onRemove: (id: IndicatorId) => void;
+}
+
+/**
+ * TradingView grafik üzeri etkileşimli gösterge lejantı.
+ * Kullanıcı tek tıkla (👁) gizleyebilir veya (×) ile göstergeden anında çıkabilir.
+ */
+function ChartIndicatorLegendRow({
+  indicator,
+  candleIndex,
+  candles,
+  series,
+  onToggleVisibility,
+  onRemove,
+}: ChartIndicatorLegendRowProps) {
+  const def = INDICATOR_MAP[indicator.id];
+  if (!def) return null;
+
+  const tokens = indicator.visible
+    ? getIndicatorLegendTokens(indicator.id, candleIndex, candles, series)
+    : [];
+
+  return (
+    <div
+      onMouseDown={(e) => e.stopPropagation()}
+      className={`pointer-events-auto inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-[#131722]/75 hover:bg-[#1e222d]/95 border border-transparent hover:border-[#2a2e39] text-[11px] leading-tight transition-colors ${
+        indicator.visible ? '' : 'opacity-55'
+      }`}
+    >
+      <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: def.color }} />
+      <span
+        className={`font-medium text-[#d1d4dc] whitespace-nowrap ${
+          indicator.visible ? '' : 'line-through'
+        }`}
+      >
+        {def.shortName}
+      </span>
+      <span className="font-mono text-[10px] text-[#787b86] whitespace-nowrap">
+        {def.paramsLabel}
+      </span>
+
+      {tokens.length > 0 && (
+        <span className="flex items-center gap-1.5 font-mono tabular-nums">
+          {tokens.map((tok, i) => (
+            <span key={i} className="whitespace-nowrap" style={{ color: tok.color }}>
+              {tok.label ? `${tok.label} ` : ''}
+              {tok.value}
+            </span>
+          ))}
+        </span>
+      )}
+
+      <span className="inline-flex items-center gap-0.5 ml-0.5 pl-1 border-l border-[#2a2e39]/80">
+        <button
+          type="button"
+          onClick={() => onToggleVisibility(indicator.id)}
+          title={indicator.visible ? `${def.shortName} gizle` : `${def.shortName} göster`}
+          aria-label={indicator.visible ? `${def.shortName} gizle` : `${def.shortName} göster`}
+          className="w-4 h-4 rounded flex items-center justify-center text-[#787b86] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
+        >
+          {indicator.visible ? (
+            <Eye className="w-3 h-3" />
+          ) : (
+            <EyeOff className="w-3 h-3 text-[#f59e0b]" />
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => onRemove(indicator.id)}
+          title={`${def.shortName} kaldır`}
+          aria-label={`${def.shortName} kaldır`}
+          className="w-4 h-4 rounded flex items-center justify-center text-[#787b86] hover:bg-[#ef5350]/25 hover:text-[#ef5350] cursor-pointer"
+        >
+          <X className="w-3 h-3" />
+        </button>
+      </span>
+    </div>
+  );
+}
+
+interface ContextMenuItemProps {
+  readonly label: string;
+  readonly shortcut?: string;
+  readonly danger?: boolean;
+  readonly onClick: () => void;
+}
+
+function ContextMenuItem({ label, shortcut, danger, onClick }: ContextMenuItemProps) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`w-full px-3 py-1.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+        danger
+          ? 'text-[#ef5350] hover:bg-[#ef5350]/15'
+          : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+      }`}
+    >
+      <span className="truncate">{label}</span>
+      {shortcut && (
+        <span className="font-mono text-[10px] text-[#787b86] shrink-0">{shortcut}</span>
+      )}
+    </button>
+  );
+}
