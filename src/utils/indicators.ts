@@ -252,6 +252,7 @@ export function computeAllIndicators(candles: ReadonlyArray<Candle>): IndicatorS
       donchian: [],
       fvgZones: [],
       volumeMa20: emptyNums,
+      rvol20: emptyNums,
       rsi14: emptyNums,
       macd: emptyMacd,
       stochRsi: emptyStoch,
@@ -384,6 +385,34 @@ export function computeAllIndicators(candles: ReadonlyArray<Candle>): IndicatorS
       ),
     emptyNums
   );
+
+  // Mimar Notu: Göreceli Hacim (RVOL), mevcut mumun kendi hacmini ortalamaya katmadan
+  // önceki 20 mumun hacim ortalamasına bölerek hesaplanır; böylece hacim patlamaları
+  // kendilerini seyreltmez ve Çubuk Tekrarı sırasında gelecek verisi sızmaz.
+  const rvol20 = safeCompute(() => {
+    const period = INDICATOR_PERIODS.RVOL_PERIOD;
+    const minWarmup = 5;
+    const out: (number | null)[] = new Array(n).fill(null);
+    let rollingSum = 0;
+
+    for (let i = 0; i < n; i++) {
+      if (i >= minWarmup) {
+        const windowCount = Math.min(i, period);
+        const avgPrev = rollingSum / windowCount;
+        const currVol = volumes[i];
+        out[i] =
+          avgPrev > 0 && currVol > 0 && Number.isFinite(currVol / avgPrev)
+            ? currVol / avgPrev
+            : null;
+      }
+
+      rollingSum += volumes[i];
+      if (i >= period) {
+        rollingSum -= volumes[i - period];
+      }
+    }
+    return out;
+  }, emptyNums);
 
   const rsi14 = safeCompute(
     () =>
@@ -533,6 +562,7 @@ export function computeAllIndicators(candles: ReadonlyArray<Candle>): IndicatorS
     donchian,
     fvgZones,
     volumeMa20,
+    rvol20,
     rsi14,
     macd,
     stochRsi,

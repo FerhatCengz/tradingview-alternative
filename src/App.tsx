@@ -12,6 +12,8 @@ import {
   Activity,
   AlignJustify,
   ArrowDownRight,
+  ArrowLeftToLine,
+  ArrowRightToLine,
   ArrowUpRight,
   BarChart2,
   Brush,
@@ -104,6 +106,7 @@ import {
   DrawingLabel,
   DrawingObject,
   DrawingToolType,
+  FibonacciStyleOptions,
   IndicatorId,
   IndicatorSeries,
   LineStyle,
@@ -154,6 +157,7 @@ import {
   loadActiveIndicators,
   loadDrawingsForSymbol,
   loadFavoriteIndicators,
+  loadFibonacciDefaults,
   loadLastSession,
   loadMultiChartConfig,
   loadPineScripts,
@@ -162,6 +166,7 @@ import {
   saveActiveIndicators,
   saveDrawingsForSymbol,
   saveFavoriteIndicators,
+  saveFibonacciDefaults,
   saveLastSession,
   saveMultiChartConfig,
   savePineScripts,
@@ -525,6 +530,9 @@ export default function App() {
   const [textEditor, setTextEditor] = useState<TextEditorModalState | null>(null);
   const [quickTextEditor, setQuickTextEditor] = useState<QuickTextEditorState | null>(null);
   const [textModalDrawingId, setTextModalDrawingId] = useState<string | null>(null);
+  const [fibDefaults, setFibDefaults] = useState<Required<FibonacciStyleOptions>>(() =>
+    loadFibonacciDefaults()
+  );
 
   // --- Grafik Görünüm ve Etkileşim Durumu ---
   const [viewport, setViewport] = useState<ViewportState>(INITIAL_VIEWPORT);
@@ -602,6 +610,19 @@ export default function App() {
     const safeEnd = Math.max(1, Math.min(candles.length, replayIndex + 1));
     return candles.slice(0, safeEnd);
   }, [candles, isReplaySliced, replayIndex]);
+
+  // Sağ detay paneli hem kesilmiş Tekrar Modu'nda hem de Başlangıç Seç önizlemesinde o ana kilitlenir
+  const isDetailsReplayMode =
+    isReplaySliced ||
+    (replayPhase === 'selecting' && replayHoverIndex !== null && candles.length > 0);
+  const detailsCandles = useMemo(() => {
+    if (isReplaySliced) return displayCandles;
+    if (replayPhase === 'selecting' && replayHoverIndex !== null && candles.length > 0) {
+      const safeEnd = Math.max(1, Math.min(candles.length, replayHoverIndex + 1));
+      return candles.slice(0, safeEnd);
+    }
+    return displayCandles;
+  }, [candles, displayCandles, isReplaySliced, replayHoverIndex, replayPhase]);
 
   const indicatorSeries = useMemo(() => computeAllIndicators(displayCandles), [displayCandles]);
 
@@ -2491,6 +2512,41 @@ export default function App() {
     [commitDrawings, selectedDrawingId]
   );
 
+  const handleUpdateFibonacciStyle = useCallback(
+    (
+      drawingId: string,
+      patch: FibonacciStyleOptions,
+      applyAsDefault: boolean = true
+    ) => {
+      commitDrawings((prev) =>
+        prev.map((d) => {
+          if (d.id !== drawingId || d.type !== DrawingToolType.FIBONACCI) return d;
+          return {
+            ...d,
+            ...patch,
+            enabledLevels: patch.enabledLevels ? [...patch.enabledLevels] : d.enabledLevels,
+          };
+        })
+      );
+
+      if (applyAsDefault) {
+        setFibDefaults((prev) => {
+          const next: Required<FibonacciStyleOptions> = {
+            ...prev,
+            ...patch,
+            enabledLevels:
+              patch.enabledLevels && patch.enabledLevels.length > 0
+                ? [...patch.enabledLevels]
+                : prev.enabledLevels,
+          };
+          saveFibonacciDefaults(next);
+          return next;
+        });
+      }
+    },
+    [commitDrawings]
+  );
+
   const cloneDrawingById = useCallback(
     (targetId: string) => {
       const found = projectedDrawings.find((d) => d.id === targetId);
@@ -3337,7 +3393,19 @@ export default function App() {
         case DrawingToolType.RAY:
           return { ...base, type: DrawingToolType.RAY, p1, p2 };
         case DrawingToolType.FIBONACCI:
-          return { ...base, type: DrawingToolType.FIBONACCI, p1, p2 };
+          return {
+            ...base,
+            type: DrawingToolType.FIBONACCI,
+            p1,
+            p2,
+            extendRight: fibDefaults.extendRight,
+            extendLeft: fibDefaults.extendLeft,
+            reverse: fibDefaults.reverse,
+            showPrices: fibDefaults.showPrices,
+            showBackground: fibDefaults.showBackground,
+            labelPosition: fibDefaults.labelPosition,
+            enabledLevels: [...fibDefaults.enabledLevels],
+          };
         case DrawingToolType.RECTANGLE:
           return { ...base, type: DrawingToolType.RECTANGLE, p1, p2 };
         case DrawingToolType.CHANNEL:
@@ -3346,7 +3414,7 @@ export default function App() {
           return null;
       }
     },
-    []
+    [fibDefaults]
   );
 
   // --- 8. macOS Trackpad & Fare Tekerleği ile Hassas Orantılı Yakınlaştırma + Yatay Kaydırma ---
@@ -5299,7 +5367,7 @@ export default function App() {
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2.5 font-mono tabular-nums text-[12px]">
+                  <div className="flex items-center flex-wrap gap-x-2.5 gap-y-0.5 font-mono tabular-nums text-[12px]">
                     <span>
                       <span className="text-[#787b86] mr-1">A</span>
                       <span className={hudCandleData.isUp ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
@@ -5334,13 +5402,33 @@ export default function App() {
                       {hudCandleData.changePct >= 0 ? '+' : ''}
                       {hudCandleData.changePct.toFixed(2)}%)
                     </span>
-                    <span className="hidden xl:inline text-[#787b86]">
+                    <span className="text-[#787b86]">
                       Hacim{' '}
                       <span className="text-[#d1d4dc]">
                         {hudCandleData.candle.volume > 0
                           ? formatVolumeCompact(hudCandleData.candle.volume)
                           : '—'}
                       </span>
+                      {(() => {
+                        const hudRvol = indicatorSeries.rvol20[hudCandleData.index];
+                        if (hudRvol === null || hudRvol === undefined) return null;
+                        const rvolColor =
+                          hudRvol >= 2.0
+                            ? 'text-[#f59e0b]'
+                            : hudRvol >= 1.5
+                              ? 'text-[#60a5fa]'
+                              : hudRvol >= 0.7
+                                ? 'text-[#26a69a]'
+                                : 'text-[#787b86]';
+                        return (
+                          <span
+                            title="Göreceli Hacim (Önceki 20 mum ortalamasına oran)"
+                            className={`ml-1.5 ${rvolColor}`}
+                          >
+                            RVOL {hudRvol.toFixed(2).replace('.', ',')}x
+                          </span>
+                        );
+                      })()}
                     </span>
                   </div>
                 </div>
@@ -5684,12 +5772,79 @@ export default function App() {
                     setQuickTextEditor(null);
                     setTextModalDrawingId(selectedDrawing.id);
                   }}
-                  title="Metin ayarları, hizalama, boyut ve kalın/italik (Çift tık)"
-                  aria-label="Metin ayarları"
+                  title={
+                    selectedDrawing.type === DrawingToolType.FIBONACCI
+                      ? 'Fibonacci uzatma, seviye ve metin ayarları (Çift tık)'
+                      : 'Metin ayarları, hizalama, boyut ve kalın/italik (Çift tık)'
+                  }
+                  aria-label={
+                    selectedDrawing.type === DrawingToolType.FIBONACCI
+                      ? 'Fibonacci ayarları'
+                      : 'Metin ayarları'
+                  }
                   className="w-6 h-6 rounded flex items-center justify-center text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors cursor-pointer"
                 >
                   <Settings2 className="w-3.5 h-3.5" />
                 </button>
+
+                {selectedDrawing.type === DrawingToolType.FIBONACCI && (
+                  <>
+                    <div className="h-4 w-px bg-[#2a2e39]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextVal = !selectedDrawing.extendRight;
+                        handleUpdateFibonacciStyle(
+                          selectedDrawing.id,
+                          { extendRight: nextVal },
+                          true
+                        );
+                        showShortcutToast(
+                          nextVal
+                            ? 'Fibonacci çizgileri sağa uzatıldı'
+                            : 'Fibonacci sağa uzatma kapatıldı'
+                        );
+                      }}
+                      title="Fibonacci çizgilerini sağa doğru uzat (yeni çizimler için de hatırlanır)"
+                      aria-label="Çizgileri sağa uzat"
+                      aria-pressed={Boolean(selectedDrawing.extendRight)}
+                      className={`h-6 px-2 rounded text-[11px] flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
+                        selectedDrawing.extendRight
+                          ? 'bg-[#2962ff] text-white'
+                          : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                      }`}
+                    >
+                      <ArrowRightToLine className="w-3.5 h-3.5" />
+                      <span>Sağa Uzat</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextVal = !selectedDrawing.extendLeft;
+                        handleUpdateFibonacciStyle(
+                          selectedDrawing.id,
+                          { extendLeft: nextVal },
+                          true
+                        );
+                        showShortcutToast(
+                          nextVal
+                            ? 'Fibonacci çizgileri sola uzatıldı'
+                            : 'Fibonacci sola uzatma kapatıldı'
+                        );
+                      }}
+                      title="Fibonacci çizgilerini sola doğru uzat"
+                      aria-label="Çizgileri sola uzat"
+                      aria-pressed={Boolean(selectedDrawing.extendLeft)}
+                      className={`w-6 h-6 rounded flex items-center justify-center transition-colors cursor-pointer ${
+                        selectedDrawing.extendLeft
+                          ? 'bg-[#2962ff] text-white'
+                          : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                      }`}
+                    >
+                      <ArrowLeftToLine className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
 
                 <div className="h-4 w-px bg-[#2a2e39]" />
 
@@ -5760,6 +5915,53 @@ export default function App() {
               >
                 {contextMenu.targetDrawingId ? (
                   <>
+                    {(() => {
+                      const ctxDrawing = projectedDrawings.find(
+                        (d) => d.id === contextMenu.targetDrawingId
+                      );
+                      if (ctxDrawing?.type !== DrawingToolType.FIBONACCI) return null;
+                      return (
+                        <>
+                          <ContextMenuItem
+                            label="Çizgileri Sağa Uzat"
+                            shortcut={ctxDrawing.extendRight ? '✓ Açık' : 'Kapalı'}
+                            onClick={() => {
+                              const nextVal = !ctxDrawing.extendRight;
+                              handleUpdateFibonacciStyle(
+                                ctxDrawing.id,
+                                { extendRight: nextVal },
+                                true
+                              );
+                              showShortcutToast(
+                                nextVal
+                                  ? 'Fibonacci çizgileri sağa uzatıldı'
+                                  : 'Fibonacci sağa uzatma kapatıldı'
+                              );
+                              setContextMenu(null);
+                            }}
+                          />
+                          <ContextMenuItem
+                            label="Çizgileri Sola Uzat"
+                            shortcut={ctxDrawing.extendLeft ? '✓ Açık' : 'Kapalı'}
+                            onClick={() => {
+                              const nextVal = !ctxDrawing.extendLeft;
+                              handleUpdateFibonacciStyle(
+                                ctxDrawing.id,
+                                { extendLeft: nextVal },
+                                true
+                              );
+                              showShortcutToast(
+                                nextVal
+                                  ? 'Fibonacci çizgileri sola uzatıldı'
+                                  : 'Fibonacci sola uzatma kapatıldı'
+                              );
+                              setContextMenu(null);
+                            }}
+                          />
+                          <div className="my-1 border-t border-[#2a2e39]" />
+                        </>
+                      );
+                    })()}
                     <ContextMenuItem
                       label="Hızlı Metin Ekle / Düzenle"
                       shortcut="Enter"
@@ -5772,7 +5974,7 @@ export default function App() {
                       }}
                     />
                     <ContextMenuItem
-                      label="Metin & Hizalama Ayarları..."
+                      label="Ayarlar (Stil & Metin)..."
                       shortcut="Çift Tık"
                       onClick={() => {
                         setTextModalDrawingId(contextMenu.targetDrawingId!);
@@ -6352,7 +6554,9 @@ export default function App() {
             categories={watchlistCategories}
             activeCategoryId={activeCategoryId}
             activeSymbol={symbol}
-            activeCandles={displayCandles}
+            activeCandles={detailsCandles}
+            activeTimeframe={timeframe}
+            isReplayMode={isDetailsReplayMode}
             addPromptTrigger={watchlistAddTrigger}
             width={workspaceLayout.watchlistWidth}
             detailsHeight={workspaceLayout.watchlistDetailsHeight}
@@ -6414,12 +6618,16 @@ export default function App() {
         onToggleFavorite={handleToggleFavoriteIndicator}
       />
 
-      {/* ÇİZİM METİN & HİZALAMA AYARLARI PENCERESİ (TRADINGVIEW STİLİ) */}
+      {/* ÇİZİM STİL & METİN AYARLARI PENCERESİ (TRADINGVIEW STİLİ) */}
       <DrawingTextModal
         drawing={textModalDrawing}
         onClose={() => setTextModalDrawingId(null)}
         onSaveLabel={handleSaveDrawingLabel}
         onSaveTextDrawing={handleSaveTextDrawing}
+        onSaveFibonacciStyle={(drawingId, style, applyAsDefault) => {
+          handleUpdateFibonacciStyle(drawingId, style, applyAsDefault);
+          showShortcutToast('Fibonacci ayarları güncellendi');
+        }}
       />
 
       {/* TARİHE GİT PENCERESİ (TRADINGVIEW ⌥G / ALT+G) */}
@@ -6546,7 +6754,27 @@ function getIndicatorLegendTokens(
       if (ma !== null && ma !== undefined) {
         out.push({ label: 'MA', value: formatVolumeCompact(ma), color: '#f59e0b' });
       }
+      const rvol = series.rvol20[idx];
+      if (rvol !== null && rvol !== undefined) {
+        out.push({
+          label: 'RVOL',
+          value: `${rvol.toFixed(2).replace('.', ',')}x`,
+          color: rvol >= 2.0 ? '#f59e0b' : rvol >= 1.5 ? '#60a5fa' : '#9598a1',
+        });
+      }
       return out;
+    }
+    case IndicatorId.RVOL: {
+      const v = series.rvol20[idx];
+      if (v === null || v === undefined) return [];
+      const color =
+        v >= 2.0 ? '#f59e0b' : v >= 1.5 ? '#60a5fa' : v >= 0.7 ? '#26a69a' : '#9598a1';
+      const strength =
+        v >= 2.0 ? 'Çok Yüksek' : v >= 1.5 ? 'Yüksek' : v >= 0.7 ? 'Normal' : 'Düşük';
+      return [
+        { value: `${v.toFixed(2).replace('.', ',')}x`, color },
+        { value: strength, color },
+      ];
     }
     case IndicatorId.RSI14: {
       const v = series.rsi14[idx];

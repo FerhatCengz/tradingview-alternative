@@ -12,9 +12,12 @@ import {
   CATEGORY_COLORS,
   DEFAULT_ACTIVE_INDICATORS,
   DEFAULT_FAVORITE_INDICATORS,
+  DEFAULT_FIBONACCI_ENABLED_LEVELS,
+  DEFAULT_FIBONACCI_STYLE_OPTIONS,
   DEFAULT_MULTICHART_PANES,
   DEFAULT_WATCHLIST_CATEGORIES,
   FAVORITE_INDICATORS_STORAGE_KEY,
+  FIBONACCI_LEVELS,
   INDICATOR_STORAGE_KEY,
   MULTICHART_SPLIT_LIMITS,
   MULTICHART_STORAGE_KEY,
@@ -32,6 +35,8 @@ import {
   ChartStyle,
   DrawingObject,
   DrawingToolType,
+  FibonacciLabelPosition,
+  FibonacciStyleOptions,
   IndicatorId,
   LegacyIndicatorConfig,
   MultiChartConfig,
@@ -45,6 +50,8 @@ import { PINE_SCRIPT_TEMPLATES } from '../constants/pineTemplates';
 import { PineScriptItem } from '../types/pine';
 
 const PINE_SCRIPTS_STORAGE_KEY = 'bist_tv_pine_scripts_v1';
+const FIBONACCI_DEFAULTS_STORAGE_KEY = 'bist_tv_fib_defaults_v1';
+const VALID_FIB_RATIOS = new Set<number>(FIBONACCI_LEVELS.map((lvl) => lvl.ratio));
 const VALID_DRAWING_TYPES = new Set<string>(Object.values(DrawingToolType));
 const VALID_TIMEFRAMES = new Set<string>(Object.values(TimeframeKey));
 const VALID_INDICATOR_IDS = new Set<string>(Object.values(IndicatorId));
@@ -677,5 +684,77 @@ export function saveWorkspaceLayoutDimensions(dims: WorkspaceLayoutDimensions): 
     console.warn(`[UYARI] Çalışma alanı panel boyutları kaydedilemedi: ${msg}`);
   }
 }
+
+/**
+ * Kullanıcının yeni Fibonacci çizimleri için varsayılan stil tercihlerini (sağa/sola uzatma,
+ * ters çevirme, etiket konumu, aktif seviyeler) güvenli biçimde localStorage'dan okur.
+ */
+export function loadFibonacciDefaults(): Required<FibonacciStyleOptions> {
+  const defaults: Required<FibonacciStyleOptions> = {
+    ...DEFAULT_FIBONACCI_STYLE_OPTIONS,
+    enabledLevels: [...DEFAULT_FIBONACCI_ENABLED_LEVELS],
+  };
+
+  try {
+    const raw = window.localStorage.getItem(FIBONACCI_DEFAULTS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return defaults;
+    const rec = parsed as Record<string, unknown>;
+
+    const rawLevels = Array.isArray(rec.enabledLevels)
+      ? rec.enabledLevels.filter(
+          (item): item is number => typeof item === 'number' && VALID_FIB_RATIOS.has(item)
+        )
+      : [];
+
+    const labelPosition: FibonacciLabelPosition =
+      rec.labelPosition === 'right' ? 'right' : 'left';
+
+    return {
+      extendRight:
+        typeof rec.extendRight === 'boolean' ? rec.extendRight : defaults.extendRight,
+      extendLeft:
+        typeof rec.extendLeft === 'boolean' ? rec.extendLeft : defaults.extendLeft,
+      reverse: typeof rec.reverse === 'boolean' ? rec.reverse : defaults.reverse,
+      showPrices:
+        typeof rec.showPrices === 'boolean' ? rec.showPrices : defaults.showPrices,
+      showBackground:
+        typeof rec.showBackground === 'boolean'
+          ? rec.showBackground
+          : defaults.showBackground,
+      labelPosition,
+      enabledLevels:
+        rawLevels.length > 0 ? Array.from(new Set(rawLevels)) : defaults.enabledLevels,
+    };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : 'Bilinmeyen hata';
+    console.warn(`[UYARI] Varsayılan Fibonacci ayarları okunamadı, varsayılana dönülüyor: ${msg}`);
+    return defaults;
+  }
+}
+
+export function saveFibonacciDefaults(options: FibonacciStyleOptions): void {
+  try {
+    const current = loadFibonacciDefaults();
+    const merged: Required<FibonacciStyleOptions> = {
+      extendRight: options.extendRight ?? current.extendRight,
+      extendLeft: options.extendLeft ?? current.extendLeft,
+      reverse: options.reverse ?? current.reverse,
+      showPrices: options.showPrices ?? current.showPrices,
+      showBackground: options.showBackground ?? current.showBackground,
+      labelPosition: options.labelPosition ?? current.labelPosition,
+      enabledLevels:
+        options.enabledLevels && options.enabledLevels.length > 0
+          ? options.enabledLevels.filter((r) => VALID_FIB_RATIOS.has(r))
+          : current.enabledLevels,
+    };
+    window.localStorage.setItem(FIBONACCI_DEFAULTS_STORAGE_KEY, JSON.stringify(merged));
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : 'Bilinmeyen hata';
+    console.warn(`[UYARI] Varsayılan Fibonacci ayarları kaydedilemedi: ${msg}`);
+  }
+}
+
 
 

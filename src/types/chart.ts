@@ -145,6 +145,7 @@ export enum IndicatorId {
   DONCHIAN = 'donchian',
   FVG = 'fvg',
   VOLUME = 'volume',
+  RVOL = 'rvol',
   RSI14 = 'rsi14',
   MACD = 'macd',
   STOCH_RSI = 'stochRsi',
@@ -255,6 +256,7 @@ export interface IndicatorSeries {
   readonly donchian: ReadonlyArray<DonchianPoint>;
   readonly fvgZones: ReadonlyArray<FvgZone>;
   readonly volumeMa20: ReadonlyArray<number | null>;
+  readonly rvol20: ReadonlyArray<number | null>;
   readonly rsi14: ReadonlyArray<number | null>;
   readonly macd: ReadonlyArray<MacdPoint>;
   readonly stochRsi: ReadonlyArray<StochRsiPoint>;
@@ -333,7 +335,19 @@ export interface ChannelDrawing extends DrawingBase {
   readonly priceOffset: number;
 }
 
-export interface FibonacciDrawing extends DrawingBase {
+export type FibonacciLabelPosition = 'left' | 'right';
+
+export interface FibonacciStyleOptions {
+  readonly extendRight?: boolean;
+  readonly extendLeft?: boolean;
+  readonly reverse?: boolean;
+  readonly showPrices?: boolean;
+  readonly showBackground?: boolean;
+  readonly labelPosition?: FibonacciLabelPosition;
+  readonly enabledLevels?: ReadonlyArray<number>;
+}
+
+export interface FibonacciDrawing extends DrawingBase, FibonacciStyleOptions {
   readonly type: DrawingToolType.FIBONACCI;
   readonly p1: ChartPoint;
   readonly p2: ChartPoint;

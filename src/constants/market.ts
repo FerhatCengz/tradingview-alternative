@@ -200,6 +200,10 @@ export const INDICATOR_PERIODS = {
   MFI_PERIOD: 14,
   ADX_PERIOD: 14,
   VOLUME_MA_PERIOD: 20,
+  RVOL_PERIOD: 20,
+  RVOL_LOW_THRESHOLD: 0.7,
+  RVOL_HIGH_THRESHOLD: 1.5,
+  RVOL_EXTREME_THRESHOLD: 2.0,
 } as const;
 
 export const INDICATOR_CATEGORY_LABELS: Record<IndicatorCategory, string> = {
@@ -358,6 +362,17 @@ export const INDICATOR_CATALOG: ReadonlyArray<IndicatorDefinition> = [
     keywords: ['hacim', 'volume', 'vol'],
   },
   {
+    id: IndicatorId.RVOL,
+    name: 'Göreceli Hacim (RVOL 20)',
+    shortName: 'RVOL',
+    description: 'Anlık hacmin önceki 20 bar ortalamasına oranı (1.0x baz, 1.5x yüksek, 2.0x patlama)',
+    paramsLabel: '20',
+    category: IndicatorCategory.VOLUME,
+    placement: 'subpane',
+    color: '#2962ff',
+    keywords: ['rvol', 'göreceli hacim', 'göreli hacim', 'relative volume', 'hacim', 'spike', 'patlama'],
+  },
+  {
     id: IndicatorId.RSI14,
     name: 'RSI (Göreceli Güç Endeksi)',
     shortName: 'RSI',
@@ -468,6 +483,7 @@ export const DEFAULT_FAVORITE_INDICATORS: ReadonlyArray<IndicatorId> = [
   IndicatorId.SUPERTREND,
   IndicatorId.FVG,
   IndicatorId.VOLUME,
+  IndicatorId.RVOL,
   IndicatorId.RSI14,
   IndicatorId.MACD,
   IndicatorId.OBV,
@@ -2051,17 +2067,35 @@ export interface FibLevelSpec {
   readonly label: string;
   readonly color: string;
   readonly fill: string;
+  readonly defaultEnabled: boolean;
 }
 
 export const FIBONACCI_LEVELS: ReadonlyArray<FibLevelSpec> = [
-  { ratio: 0, label: '0', color: '#787b86', fill: 'rgba(120, 123, 134, 0.08)' },
-  { ratio: 0.236, label: '0.236', color: '#ef5350', fill: 'rgba(239, 83, 80, 0.08)' },
-  { ratio: 0.382, label: '0.382', color: '#fb8c00', fill: 'rgba(251, 140, 0, 0.08)' },
-  { ratio: 0.5, label: '0.5', color: '#26a69a', fill: 'rgba(38, 166, 154, 0.08)' },
-  { ratio: 0.618, label: '0.618', color: '#2962ff', fill: 'rgba(41, 98, 255, 0.10)' },
-  { ratio: 0.786, label: '0.786', color: '#26c6da', fill: 'rgba(38, 198, 218, 0.08)' },
-  { ratio: 1, label: '1', color: '#ab47bc', fill: 'rgba(171, 71, 188, 0.08)' },
+  { ratio: 0, label: '0', color: '#787b86', fill: 'rgba(120, 123, 134, 0.08)', defaultEnabled: true },
+  { ratio: 0.236, label: '0.236', color: '#ef5350', fill: 'rgba(239, 83, 80, 0.08)', defaultEnabled: true },
+  { ratio: 0.382, label: '0.382', color: '#fb8c00', fill: 'rgba(251, 140, 0, 0.08)', defaultEnabled: true },
+  { ratio: 0.5, label: '0.5', color: '#26a69a', fill: 'rgba(38, 166, 154, 0.08)', defaultEnabled: true },
+  { ratio: 0.618, label: '0.618', color: '#2962ff', fill: 'rgba(41, 98, 255, 0.10)', defaultEnabled: true },
+  { ratio: 0.786, label: '0.786', color: '#26c6da', fill: 'rgba(38, 198, 218, 0.08)', defaultEnabled: true },
+  { ratio: 1, label: '1', color: '#ab47bc', fill: 'rgba(171, 71, 188, 0.08)', defaultEnabled: true },
+  { ratio: 1.272, label: '1.272', color: '#ec4899', fill: 'rgba(236, 72, 153, 0.07)', defaultEnabled: false },
+  { ratio: 1.618, label: '1.618', color: '#f59e0b', fill: 'rgba(245, 158, 11, 0.08)', defaultEnabled: false },
+  { ratio: 2.618, label: '2.618', color: '#8b5cf6', fill: 'rgba(139, 92, 246, 0.07)', defaultEnabled: false },
 ];
+
+export const DEFAULT_FIBONACCI_ENABLED_LEVELS: ReadonlyArray<number> = FIBONACCI_LEVELS.filter(
+  (lvl) => lvl.defaultEnabled
+).map((lvl) => lvl.ratio);
+
+export const DEFAULT_FIBONACCI_STYLE_OPTIONS = {
+  extendRight: false,
+  extendLeft: false,
+  reverse: false,
+  showPrices: true,
+  showBackground: true,
+  labelPosition: 'left' as const,
+  enabledLevels: DEFAULT_FIBONACCI_ENABLED_LEVELS,
+};
 
 export const DRAWING_COLORS: ReadonlyArray<string> = [
   '#2962ff',

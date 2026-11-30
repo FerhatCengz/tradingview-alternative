@@ -9,13 +9,21 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, LayoutGrid, SquarePen } from 'lucide-react';
-import { Candle, MarketAssetClass, StockMeta, SymbolDetailsData } from '../types/chart';
+import {
+  Candle,
+  MarketAssetClass,
+  StockMeta,
+  SymbolDetailsData,
+  TimeframeKey,
+} from '../types/chart';
 import { formatAssetPrice } from '../utils/chartGeometry';
 import { SymbolLogo } from './SymbolLogo';
 
 interface SymbolDetailsPanelProps {
   readonly meta: StockMeta;
   readonly candles: ReadonlyArray<Candle>;
+  readonly timeframe?: TimeframeKey;
+  readonly isReplayMode?: boolean;
   readonly height: number;
   readonly collapsed: boolean;
   readonly isResizing: boolean;
@@ -30,6 +38,9 @@ const DETAILS_CLIENT_CACHE = new Map<
 >();
 const CLIENT_CACHE_TTL_MS = 60_000;
 const SYMBOL_NOTES_STORAGE_PREFIX = 'bist_tv_symbol_note_v1_';
+const SECONDS_PER_DAY = 86_400;
+const VOLUME_AVG_WINDOW = 30;
+const WEEK52_LOOKBACK_SEC = 365 * SECONDS_PER_DAY;
 
 const TURKISH_MONTHS_SHORT = [
   'Oca',
@@ -61,26 +72,139 @@ function formatTvCompactVolume(value: number): string {
   return value.toLocaleString('tr-TR', { maximumFractionDigits: abs < 10 ? 2 : 0 });
 }
 
-function formatTvLastUpdate(timestampSec: number): string {
+function formatTvLastUpdate(timestampSec: number, includeYear = false): string {
   const d = new Date(timestampSec * 1000);
   try {
     const parts = new Intl.DateTimeFormat('tr-TR', {
       timeZone: 'Europe/Istanbul',
+      year: 'numeric',
       day: '2-digit',
       month: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,
     }).formatToParts(d);
+    const year = parts.find((p) => p.type === 'year')?.value ?? '';
     const day = parts.find((p) => p.type === 'day')?.value ?? '';
     const monthNum = Number(parts.find((p) => p.type === 'month')?.value ?? '1');
     const hour = parts.find((p) => p.type === 'hour')?.value ?? '00';
     const minute = parts.find((p) => p.type === 'minute')?.value ?? '00';
     const monthLabel = TURKISH_MONTHS_SHORT[Math.max(0, Math.min(11, monthNum - 1))];
-    return `${Number(day)} ${monthLabel} ${hour}:${minute} GMT+3`;
+    return includeYear
+      ? `${Number(day)} ${monthLabel} ${year} ${hour}:${minute} GMT+3`
+      : `${Number(day)} ${monthLabel} ${hour}:${minute} GMT+3`;
   } catch {
-    return `${d.getDate()} ${TURKISH_MONTHS_SHORT[d.getMonth()]} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} GMT+3`;
+    const base = `${d.getDate()} ${TURKISH_MONTHS_SHORT[d.getMonth()]} ${includeYear ? `${d.getFullYear()} ` : ''}${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} GMT+3`;
+    return base;
   }
+}
+
+/** İstanbul saat diliminde YYYY-MM-DD gün anahtarı üretir (gün içi tekrar aralığı için) */
+function getIstanbulDayKey(timestampSec: number): string {
+  const d = new Date(timestampSec * 1000);
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Europe/Istanbul',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(d);
+    const y = parts.find((p) => p.type === 'year')?.value ?? '0000';
+    const m = parts.find((p) => p.type === 'month')?.value ?? '01';
+    const day = parts.find((p) => p.type === 'day')?.value ?? '01';
+    return `${y}-${m}-${day}`;
+  } catch {
+    return `${d.getUTCFullYear()}-${d.getUTCMonth() + 1}-${d.getUTCDate()}`;
+  }
+}
+
+/**
+ * Verilen mum dizisinin son anına kadar (gelecek verisi sızdırmadan) hedef zamandaki
+ * kapanışa göre yüzdesel performans hesaplar.
+ */
+function computeHistoricalPerfPct(
+  candles: ReadonlyArray<Candle>,
+  targetTimeSec: number
+): number | null {
+  if (candles.length < 2) return null;
+  const first = candles[0];
+  const last = candles[candles.length - 1];
+  // Veri seti hedef tarihe kadar geriye uzanmıyorsa yanıltıcı değer gösterme
+  if (first.time > targetTimeSec + 3 * SECONDS_PER_DAY) return null;
+
+  // İkili arama ile targetTimeSec değerine eşit veya ondan küçük en son mumu bul
+  let lo = 0;
+  let hi = candles.length - 1;
+  let foundIdx = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (candles[mid].time <= targetTimeSec) {
+      foundIdx = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  const baseClose = candles[foundIdx]?.close ?? 0;
+  if (baseClose <= 0) return null;
+  return ((last.close - baseClose) / baseClose) * 100;
+}
+
+/**
+ * Yalnızca seçili/tekrarlanan ana kadar olan mumlarla (sıfır gelecek sızıntısı)
+ * TradingView tarzı [-1, +1] teknik özet puanı hesaplar.
+ */
+function computePointInTimeTechnicalScore(candles: ReadonlyArray<Candle>): number | null {
+  const n = candles.length;
+  if (n < 15) return null;
+  const lastClose = candles[n - 1].close;
+  if (lastClose <= 0) return null;
+
+  let scoreSum = 0;
+  let weightSum = 0;
+
+  // 1) Hareketli ortalama hizalanması (SMA 10, 20, 50, 200)
+  const maPeriods = [10, 20, 50, 200] as const;
+  for (const period of maPeriods) {
+    if (n < period) continue;
+    let sum = 0;
+    for (let i = n - period; i < n; i++) {
+      sum += candles[i].close;
+    }
+    const sma = sum / period;
+    const diffRatio = (lastClose - sma) / Math.max(1e-9, sma);
+    const vote = diffRatio > 0.002 ? 1 : diffRatio < -0.002 ? -1 : 0;
+    scoreSum += vote * 1.25;
+    weightSum += 1.25;
+  }
+
+  // 2) RSI(14) osilatör katkısı
+  let gains = 0;
+  let losses = 0;
+  for (let i = n - 14; i < n; i++) {
+    const delta = candles[i].close - candles[i - 1].close;
+    if (delta >= 0) gains += delta;
+    else losses -= delta;
+  }
+  const avgGain = gains / 14;
+  const avgLoss = losses / 14;
+  const rsi = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  const rsiVote = rsi > 55 && rsi < 75 ? 1 : rsi < 45 && rsi > 25 ? -1 : rsi >= 75 ? -0.5 : rsi <= 25 ? 0.5 : 0;
+  scoreSum += rsiVote;
+  weightSum += 1;
+
+  // 3) 10 mumluk momentum (ROC)
+  const prev10 = candles[n - 11].close;
+  if (prev10 > 0) {
+    const roc = (lastClose - prev10) / prev10;
+    const rocVote = roc > 0.01 ? 1 : roc < -0.01 ? -1 : 0;
+    scoreSum += rocVote;
+    weightSum += 1;
+  }
+
+  if (weightSum <= 0) return null;
+  return Math.max(-1, Math.min(1, scoreSum / weightSum));
 }
 
 /** Piyasa sınıfına göre canlı açık/kapalı seans durumunu İstanbul saatine göre hesaplar */
@@ -168,6 +292,39 @@ function getTechnicalRatingMeta(score: number): {
   return { label: 'Nötr', colorClass: 'text-[#b2b5be]', barColor: '#787b86', pct };
 }
 
+function getRvolStrengthMeta(rvol: number): {
+  readonly label: string;
+  readonly colorClass: string;
+  readonly badgeClass: string;
+} {
+  if (rvol >= 2.0) {
+    return {
+      label: 'Çok Yüksek',
+      colorClass: 'text-[#f59e0b]',
+      badgeClass: 'bg-[#f59e0b]/15 text-[#f59e0b] border-[#f59e0b]/30',
+    };
+  }
+  if (rvol >= 1.5) {
+    return {
+      label: 'Yüksek',
+      colorClass: 'text-[#60a5fa]',
+      badgeClass: 'bg-[#2962ff]/15 text-[#60a5fa] border-[#2962ff]/30',
+    };
+  }
+  if (rvol >= 0.7) {
+    return {
+      label: 'Normal',
+      colorClass: 'text-[#26a69a]',
+      badgeClass: 'bg-[#26a69a]/12 text-[#26a69a] border-[#26a69a]/25',
+    };
+  }
+  return {
+    label: 'Düşük',
+    colorClass: 'text-[#9598a1]',
+    badgeClass: 'bg-[#2a2e39] text-[#9598a1] border-[#363a45]',
+  };
+}
+
 function loadSymbolNote(symbol: string): string {
   try {
     return window.localStorage.getItem(`${SYMBOL_NOTES_STORAGE_PREFIX}${symbol}`) ?? '';
@@ -191,6 +348,8 @@ function saveSymbolNote(symbol: string, text: string): void {
 export const SymbolDetailsPanel: React.FC<SymbolDetailsPanelProps> = ({
   meta,
   candles,
+  timeframe = TimeframeKey.D1,
+  isReplayMode = false,
   height,
   collapsed,
   isResizing,
@@ -240,37 +399,103 @@ export const SymbolDetailsPanel: React.FC<SymbolDetailsPanelProps> = ({
   const latestCandle = candles.length > 0 ? candles[candles.length - 1] : null;
   const prevCandle = candles.length > 1 ? candles[candles.length - 2] : latestCandle;
 
-  // Grafik mumlarından yedek 30G ort. hacim ve 52H aralık hesabı
+  // Grafik mumlarından (ve Çubuk Tekrarı sırasında kesinlikle o ana kadar olan mumlardan) tüm tarihsel metrikleri hesapla
   const candleStats = useMemo(() => {
     if (candles.length === 0) return null;
-    const recent30 = candles.slice(-30);
-    const avgVol30 =
-      recent30.reduce((sum, c) => sum + (c.volume > 0 ? c.volume : 0), 0) /
-      Math.max(1, recent30.length);
+    const last = candles[candles.length - 1];
+    const isIntraday =
+      timeframe === TimeframeKey.M15 ||
+      timeframe === TimeframeKey.H1 ||
+      timeframe === TimeframeKey.H4;
+    const isWeekly = timeframe === TimeframeKey.W1;
 
-    const recent252 = candles.slice(-252);
+    // 1) Son 30 mumluk hareketli ortalama hacim (tekrarlanan ana kadar)
+    const volStart = Math.max(0, candles.length - VOLUME_AVG_WINDOW);
+    let volSum30 = 0;
+    let volCount30 = 0;
+    for (let i = volStart; i < candles.length; i++) {
+      if (candles[i].volume > 0) {
+        volSum30 += candles[i].volume;
+        volCount30++;
+      }
+    }
+    const avgVol30 = volCount30 > 0 ? volSum30 / volCount30 : null;
+
+    // 2) Gün içi zaman dilimlerinde o günün tekrarlanan ana kadarki Açılış/Yüksek/Düşük aralığı
+    let dayOpen = last.open;
+    let dayHigh = last.high;
+    let dayLow = last.low;
+    if (isIntraday) {
+      const targetDayKey = getIstanbulDayKey(last.time);
+      for (let i = candles.length - 1; i >= 0; i--) {
+        const c = candles[i];
+        if (getIstanbulDayKey(c.time) !== targetDayKey) break;
+        dayOpen = c.open;
+        if (c.high > dayHigh) dayHigh = c.high;
+        if (c.low < dayLow) dayLow = c.low;
+      }
+    }
+
+    // 3) 52 Haftalık (son 365 gün) aralık — kesinlikle tekrarlanan andan geriye doğru
+    const w52Cutoff = last.time - WEEK52_LOOKBACK_SEC;
     let hi52 = -Infinity;
     let lo52 = Infinity;
-    for (const c of recent252) {
+    for (let i = candles.length - 1; i >= 0; i--) {
+      const c = candles[i];
+      if (c.time < w52Cutoff) break;
       if (c.high > hi52) hi52 = c.high;
       if (c.low < lo52) lo52 = c.low;
     }
 
+    // 4) Tekrarlanan ana göre 1H / 1A / 3A / 6A / YBB / 1Y performans
+    const lastDate = new Date(last.time * 1000);
+    const ytdStartSec = Math.floor(Date.UTC(lastDate.getUTCFullYear(), 0, 1) / 1000);
+    const perf = {
+      w: computeHistoricalPerfPct(candles, last.time - 7 * SECONDS_PER_DAY),
+      m1: computeHistoricalPerfPct(candles, last.time - 30 * SECONDS_PER_DAY),
+      m3: computeHistoricalPerfPct(candles, last.time - 90 * SECONDS_PER_DAY),
+      m6: computeHistoricalPerfPct(candles, last.time - 180 * SECONDS_PER_DAY),
+      ytd: computeHistoricalPerfPct(candles, ytdStartSec),
+      y1: computeHistoricalPerfPct(candles, last.time - 365 * SECONDS_PER_DAY),
+    };
+
+    // 5) Tekrarlanan ana göre teknik özet puanı
+    const technicalScore = computePointInTimeTechnicalScore(candles);
+
     return {
-      avgVol30: avgVol30 > 0 ? avgVol30 : null,
+      barVolume: last.volume > 0 ? last.volume : null,
+      avgVol30,
+      avgVolLabel: isIntraday
+        ? `Ort. hacim (${VOLUME_AVG_WINDOW} mum)`
+        : isWeekly
+          ? `Ort. hacim (${VOLUME_AVG_WINDOW}H)`
+          : 'Ort. hacim (30G)',
+      rangeLabel: isWeekly ? 'Haftalık Aralık' : 'Günlük Aralık',
+      dayOpen,
+      dayHigh,
+      dayLow,
       hi52: Number.isFinite(hi52) ? hi52 : null,
       lo52: Number.isFinite(lo52) ? lo52 : null,
+      perf,
+      technicalScore,
     };
-  }, [candles]);
+  }, [candles, timeframe]);
 
-  if (!latestCandle) return null;
+  if (!latestCandle || !candleStats) return null;
 
-  const displayPrice = details?.close ?? latestCandle.close;
-  const fallbackChange = prevCandle ? latestCandle.close - prevCandle.close : 0;
-  const fallbackChangePct =
-    prevCandle && prevCandle.close > 0 ? (fallbackChange / prevCandle.close) * 100 : 0;
-  const displayChangeAbs = details?.changeAbs ?? fallbackChange;
-  const displayChangePct = details?.change ?? fallbackChangePct;
+  // Mimar Notu: Çubuk Tekrarı (Bar Replay) aktifken canlı piyasa detaylarından hiçbir fiyat,
+  // hacim, aralık veya performans verisi kullanılmaz; tüm değerler o anki muma kilitlenir.
+  const candleChange = prevCandle ? latestCandle.close - prevCandle.close : 0;
+  const candleChangePct =
+    prevCandle && prevCandle.close > 0 ? (candleChange / prevCandle.close) * 100 : 0;
+
+  const displayPrice = isReplayMode ? latestCandle.close : (details?.close ?? latestCandle.close);
+  const displayChangeAbs = isReplayMode
+    ? candleChange
+    : (details?.changeAbs ?? candleChange);
+  const displayChangePct = isReplayMode
+    ? candleChangePct
+    : (details?.change ?? candleChangePct);
   const isUp = displayChangeAbs >= 0;
 
   const displayName = details?.fullName ?? meta.name;
@@ -286,26 +511,36 @@ export const SymbolDetailsPanel: React.FC<SymbolDetailsPanelProps> = ({
     (meta.market === MarketAssetClass.BIST || meta.market === MarketAssetClass.INDEX);
 
   const sessionStatus = computeMarketSessionStatus(meta.market);
-  const lastUpdateText = formatTvLastUpdate(latestCandle.time);
+  const lastUpdateText = formatTvLastUpdate(latestCandle.time, isReplayMode);
 
-  const currentVol = details?.volume ?? (latestCandle.volume > 0 ? latestCandle.volume : null);
-  const avgVol30 = details?.averageVolume30d ?? candleStats?.avgVol30 ?? null;
+  const currentVol = isReplayMode
+    ? candleStats.barVolume
+    : (details?.volume ?? candleStats.barVolume);
+  const avgVol30 = isReplayMode
+    ? candleStats.avgVol30
+    : (details?.averageVolume30d ?? candleStats.avgVol30);
+  const avgVolLabel = isReplayMode ? candleStats.avgVolLabel : 'Ort. hacim (30G)';
   const volSum = (currentVol ?? 0) + (avgVol30 ?? 0);
   const volLeftPct =
     currentVol !== null && avgVol30 !== null && volSum > 0
       ? Math.max(8, Math.min(92, (currentVol / volSum) * 100))
       : 50;
 
-  const dayHigh = details?.high ?? latestCandle.high;
-  const dayLow = details?.low ?? latestCandle.low;
-  const dayOpen = details?.open ?? latestCandle.open;
+  const dayHigh = isReplayMode ? candleStats.dayHigh : (details?.high ?? candleStats.dayHigh);
+  const dayLow = isReplayMode ? candleStats.dayLow : (details?.low ?? candleStats.dayLow);
+  const dayOpen = isReplayMode ? candleStats.dayOpen : (details?.open ?? candleStats.dayOpen);
+  const rangeLabel = isReplayMode ? candleStats.rangeLabel : 'Günlük Aralık';
   const dayRangePct =
     dayHigh > dayLow
       ? Math.max(0, Math.min(100, ((displayPrice - dayLow) / (dayHigh - dayLow)) * 100))
       : 50;
 
-  const w52High = details?.week52High ?? candleStats?.hi52 ?? null;
-  const w52Low = details?.week52Low ?? candleStats?.lo52 ?? null;
+  const w52High = isReplayMode
+    ? candleStats.hi52
+    : (details?.week52High ?? candleStats.hi52);
+  const w52Low = isReplayMode
+    ? candleStats.lo52
+    : (details?.week52Low ?? candleStats.lo52);
   const w52RangePct =
     w52High !== null && w52Low !== null && w52High > w52Low
       ? Math.max(0, Math.min(100, ((displayPrice - w52Low) / (w52High - w52Low)) * 100))
@@ -314,14 +549,31 @@ export const SymbolDetailsPanel: React.FC<SymbolDetailsPanelProps> = ({
   const rvol =
     currentVol !== null && avgVol30 !== null && avgVol30 > 0 ? currentVol / avgVol30 : null;
 
-  const perfItems: ReadonlyArray<{ readonly label: string; readonly value: number | null }> = [
-    { label: '1H', value: details?.perfW ?? null },
-    { label: '1A', value: details?.perf1M ?? null },
-    { label: '3A', value: details?.perf3M ?? null },
-    { label: '6A', value: details?.perf6M ?? null },
-    { label: 'YBB', value: details?.perfYtd ?? null },
-    { label: '1Y', value: details?.perfY ?? null },
-  ];
+  const barRangePct =
+    dayLow > 0 ? ((dayHigh - dayLow) / dayLow) * 100 : null;
+  const distFrom52HighPct =
+    w52High !== null && w52High > 0 ? ((displayPrice - w52High) / w52High) * 100 : null;
+  const distFrom52LowPct =
+    w52Low !== null && w52Low > 0 ? ((displayPrice - w52Low) / w52Low) * 100 : null;
+
+  const perfItems: ReadonlyArray<{ readonly label: string; readonly value: number | null }> =
+    isReplayMode
+      ? [
+          { label: '1H', value: candleStats.perf.w },
+          { label: '1A', value: candleStats.perf.m1 },
+          { label: '3A', value: candleStats.perf.m3 },
+          { label: '6A', value: candleStats.perf.m6 },
+          { label: 'YBB', value: candleStats.perf.ytd },
+          { label: '1Y', value: candleStats.perf.y1 },
+        ]
+      : [
+          { label: '1H', value: details?.perfW ?? candleStats.perf.w },
+          { label: '1A', value: details?.perf1M ?? candleStats.perf.m1 },
+          { label: '3A', value: details?.perf3M ?? candleStats.perf.m3 },
+          { label: '6A', value: details?.perf6M ?? candleStats.perf.m6 },
+          { label: 'YBB', value: details?.perfYtd ?? candleStats.perf.ytd },
+          { label: '1Y', value: details?.perfY ?? candleStats.perf.y1 },
+        ];
   const hasAnyPerf = perfItems.some((p) => p.value !== null);
 
   const enrichedMeta: StockMeta =
@@ -333,9 +585,12 @@ export const SymbolDetailsPanel: React.FC<SymbolDetailsPanelProps> = ({
         }
       : meta;
 
+  const effectiveTechScore = isReplayMode
+    ? candleStats.technicalScore
+    : (details?.recommendAll ?? candleStats.technicalScore);
   const techRating =
-    details?.recommendAll !== null && details?.recommendAll !== undefined
-      ? getTechnicalRatingMeta(details.recommendAll)
+    effectiveTechScore !== null && effectiveTechScore !== undefined
+      ? getTechnicalRatingMeta(effectiveTechScore)
       : null;
 
   return (
@@ -377,6 +632,11 @@ export const SymbolDetailsPanel: React.FC<SymbolDetailsPanelProps> = ({
             <span className="font-semibold text-xs text-[#f0f3fa] truncate">
               {enrichedMeta.symbol}
             </span>
+            {isReplayMode && (
+              <span className="px-1 py-0.2 rounded-sm bg-[#2962ff]/20 text-[#60a5fa] text-[9px] font-semibold">
+                TEKRAR
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums text-[11px]">
             <span className="text-[#f0f3fa] font-medium">
@@ -404,6 +664,11 @@ export const SymbolDetailsPanel: React.FC<SymbolDetailsPanelProps> = ({
                 <span className="font-semibold text-[15px] tracking-tight text-[#f0f3fa] truncate">
                   {enrichedMeta.symbol}
                 </span>
+                {isReplayMode && (
+                  <span className="px-1.5 py-0.5 rounded-sm bg-[#2962ff]/20 border border-[#2962ff]/40 text-[#60a5fa] font-mono text-[9px] font-semibold shrink-0">
+                    TEKRAR
+                  </span>
+                )}
               </div>
 
               <div className="flex items-center gap-0.5 shrink-0">
@@ -463,7 +728,7 @@ export const SymbolDetailsPanel: React.FC<SymbolDetailsPanelProps> = ({
             </div>
           </div>
 
-          {/* 2. TRADINGVIEW BÜYÜK FİYAT BLOĞU + GECİKME (G) / PARA BİRİMİ + SATIR İÇİ DEĞİŞİM */}
+          {/* 2. TRADINGVIEW BÜYÜK FİYAT BLOĞU + GECİKME (G) / TEKRAR (T) / PARA BİRİMİ + SATIR İÇİ DEĞİŞİM */}
           <div className="space-y-1.5">
             <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5">
               <span className="text-[28px] leading-none font-semibold tracking-tight text-[#f0f3fa] tabular-nums">
@@ -472,12 +737,22 @@ export const SymbolDetailsPanel: React.FC<SymbolDetailsPanelProps> = ({
 
               <div className="inline-flex flex-col justify-end leading-none self-center">
                 <span
-                  title={isDelayed ? 'Gecikmeli piyasa verisi' : 'Anlık canlı piyasa akışı'}
+                  title={
+                    isReplayMode
+                      ? 'Çubuk Tekrarı — seçili geçmiş ana ait veri'
+                      : isDelayed
+                        ? 'Gecikmeli piyasa verisi'
+                        : 'Anlık canlı piyasa akışı'
+                  }
                   className={`text-[9.5px] font-bold leading-none ${
-                    isDelayed ? 'text-[#f59e0b]' : 'text-[#089981]'
+                    isReplayMode
+                      ? 'text-[#60a5fa]'
+                      : isDelayed
+                        ? 'text-[#f59e0b]'
+                        : 'text-[#089981]'
                   }`}
                 >
-                  {isDelayed ? 'G' : '●'}
+                  {isReplayMode ? 'T' : isDelayed ? 'G' : '●'}
                 </span>
                 <span className="text-[10.5px] font-medium text-[#b2b5be] leading-none mt-0.5">
                   {displayCurrency}
@@ -500,17 +775,29 @@ export const SymbolDetailsPanel: React.FC<SymbolDetailsPanelProps> = ({
               </div>
             </div>
 
-            {/* PİYASA AÇIK / KAPALI DURUMU + SON GÜNCELLEME */}
+            {/* PİYASA AÇIK / KAPALI veya TEKRAR MODU DURUMU + TARİH */}
             <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px]">
-              <span className="inline-flex items-center gap-1.5 text-[#b2b5be]">
-                {sessionStatus.isOpen ? (
-                  <span className="w-2 h-2 rounded-full bg-[#089981] shrink-0" />
-                ) : (
-                  <span className="w-2.5 h-[3px] rounded-full bg-[#787b86] shrink-0" />
-                )}
-                <span>{sessionStatus.label}</span>
-              </span>
-              <span className="text-[#787b86]">Son güncelleme: {lastUpdateText}</span>
+              {isReplayMode ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5 text-[#60a5fa] font-medium">
+                    <span className="w-2 h-2 rounded-full bg-[#2962ff] shrink-0" />
+                    <span>Tekrar modu</span>
+                  </span>
+                  <span className="text-[#787b86]">An: {lastUpdateText}</span>
+                </>
+              ) : (
+                <>
+                  <span className="inline-flex items-center gap-1.5 text-[#b2b5be]">
+                    {sessionStatus.isOpen ? (
+                      <span className="w-2 h-2 rounded-full bg-[#089981] shrink-0" />
+                    ) : (
+                      <span className="w-2.5 h-[3px] rounded-full bg-[#787b86] shrink-0" />
+                    )}
+                    <span>{sessionStatus.label}</span>
+                  </span>
+                  <span className="text-[#787b86]">Son güncelleme: {lastUpdateText}</span>
+                </>
+              )}
             </div>
           </div>
 
@@ -547,7 +834,7 @@ export const SymbolDetailsPanel: React.FC<SymbolDetailsPanelProps> = ({
                 </div>
                 {avgVol30 !== null && (
                   <div className="text-right">
-                    <div className="text-[11px] text-[#787b86]">Ort. hacim (30G)</div>
+                    <div className="text-[11px] text-[#787b86]">{avgVolLabel}</div>
                     <div className="text-[13px] font-medium text-[#f0f3fa] tabular-nums mt-0.5">
                       {formatTvCompactVolume(avgVol30)}
                     </div>
@@ -558,28 +845,47 @@ export const SymbolDetailsPanel: React.FC<SymbolDetailsPanelProps> = ({
               {avgVol30 !== null && (
                 <div
                   className="h-[5px] w-full rounded-full flex gap-[2px] overflow-hidden bg-[#2a2e39]"
-                  title={`Hacim: ${formatTvCompactVolume(currentVol)} · 30G Ortalama: ${formatTvCompactVolume(avgVol30)}${rvol !== null ? ` (${rvol.toFixed(2)}x)` : ''}`}
+                  title={`Hacim: ${formatTvCompactVolume(currentVol)} · ${avgVolLabel}: ${formatTvCompactVolume(avgVol30)}${rvol !== null ? ` (${rvol.toFixed(2)}x)` : ''}`}
                 >
                   <div
-                    className="h-full bg-[#2962ff] rounded-l-full transition-all duration-300"
+                    className="h-full bg-[#2962ff] rounded-l-full transition-all duration-200"
                     style={{ width: `${volLeftPct.toFixed(1)}%` }}
                   />
                   <div
-                    className="h-full bg-[#26a69a] rounded-r-full flex-1 transition-all duration-300"
+                    className="h-full bg-[#26a69a] rounded-r-full flex-1 transition-all duration-200"
                   />
                 </div>
               )}
+
+              {rvol !== null && (() => {
+                const rvolMeta = getRvolStrengthMeta(rvol);
+                return (
+                  <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
+                    <span className="text-[#787b86]">Göreceli hacim (RVOL)</span>
+                    <div className="flex items-center gap-1.5 font-mono tabular-nums">
+                      <span className={`font-semibold ${rvolMeta.colorClass}`}>
+                        {rvol.toFixed(2).replace('.', ',')}x
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.2 rounded border text-[9.5px] font-sans font-medium ${rvolMeta.badgeClass}`}
+                      >
+                        {rvolMeta.label}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
           {/* 4. GENİŞLETİLMİŞ TRADINGVIEW İSTATİSTİKLERİ (Aralıklar · Performans · Temel Veriler · Teknik Özet) */}
           {!compactMode && (
             <div className="space-y-3 pt-2 border-t border-[#2a2e39]">
-              {/* GÜNLÜK ARALIK + 52 HAFTALIK ARALIK ÇUBUKLARI */}
+              {/* GÜNLÜK / HAFTALIK ARALIK + 52 HAFTALIK ARALIK ÇUBUKLARI */}
               <div className="space-y-2.5">
                 <div>
                   <div className="flex items-center justify-between text-[11px] mb-1">
-                    <span className="text-[#787b86]">Günlük Aralık</span>
+                    <span className="text-[#787b86]">{rangeLabel}</span>
                     <span className="text-[10px] text-[#787b86] font-mono tabular-nums">
                       Açılış: {formatAssetPrice(dayOpen, meta.decimals)}
                     </span>
@@ -621,66 +927,108 @@ export const SymbolDetailsPanel: React.FC<SymbolDetailsPanelProps> = ({
                 )}
               </div>
 
-              {/* TEMEL İSTATİSTİKLER (Piyasa Değeri, F/K, HBK, Beta, Göreli Hacim) */}
-              {(details?.marketCap !== null ||
-                details?.peRatio !== null ||
-                details?.beta !== null ||
-                rvol !== null) && (
+              {/* TEMEL İSTATİSTİKLER (Tekrar modunda gelecek verisi sızdırmayan anlık mum istatistikleri) */}
+              {isReplayMode ? (
                 <div className="pt-2 border-t border-[#2a2e39]/80">
                   <div className="text-[11px] font-semibold text-[#d1d4dc] mb-1.5">
-                    Temel İstatistikler
+                    O Anki İstatistikler
                   </div>
                   <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
-                    {details?.marketCap !== null && details?.marketCap !== undefined && (
-                      <div>
-                        <div className="text-[#787b86]">Piyasa Değeri</div>
-                        <div className="font-mono tabular-nums text-[#f0f3fa]">
-                          {formatTvCompactVolume(details.marketCap)}
-                        </div>
-                      </div>
-                    )}
                     {rvol !== null && (
                       <div>
-                        <div className="text-[#787b86]">Göreli Hacim</div>
+                        <div className="text-[#787b86]">Göreceli Hacim</div>
                         <div className="font-mono tabular-nums text-[#f0f3fa]">
                           {rvol.toFixed(2).replace('.', ',')}x
                         </div>
                       </div>
                     )}
-                    {details?.peRatio !== null && details?.peRatio !== undefined && (
+                    {barRangePct !== null && (
                       <div>
-                        <div className="text-[#787b86]">F/K Oranı (TTM)</div>
+                        <div className="text-[#787b86]">Aralık Genişliği</div>
                         <div className="font-mono tabular-nums text-[#f0f3fa]">
-                          {details.peRatio.toFixed(2).replace('.', ',')}
+                          %{barRangePct.toFixed(2).replace('.', ',')}
                         </div>
                       </div>
                     )}
-                    {details?.eps !== null && details?.eps !== undefined && (
+                    {distFrom52HighPct !== null && (
                       <div>
-                        <div className="text-[#787b86]">HBK (TTM)</div>
-                        <div className="font-mono tabular-nums text-[#f0f3fa]">
-                          {details.eps.toFixed(2).replace('.', ',')}
+                        <div className="text-[#787b86]">52H Zirveden</div>
+                        <div className="font-mono tabular-nums text-[#f23645]">
+                          {distFrom52HighPct.toFixed(2).replace('.', ',')}%
                         </div>
                       </div>
                     )}
-                    {details?.beta !== null && details?.beta !== undefined && (
+                    {distFrom52LowPct !== null && (
                       <div>
-                        <div className="text-[#787b86]">Beta (1Y)</div>
-                        <div className="font-mono tabular-nums text-[#f0f3fa]">
-                          {details.beta.toFixed(2).replace('.', ',')}
-                        </div>
-                      </div>
-                    )}
-                    {details?.dividendYield !== null && details?.dividendYield !== undefined && (
-                      <div>
-                        <div className="text-[#787b86]">Temettü Verimi</div>
-                        <div className="font-mono tabular-nums text-[#f0f3fa]">
-                          %{details.dividendYield.toFixed(2).replace('.', ',')}
+                        <div className="text-[#787b86]">52H Dipten</div>
+                        <div className="font-mono tabular-nums text-[#26a69a]">
+                          +{distFrom52LowPct.toFixed(2).replace('.', ',')}%
                         </div>
                       </div>
                     )}
                   </div>
                 </div>
+              ) : (
+                (details?.marketCap !== null ||
+                  details?.peRatio !== null ||
+                  details?.beta !== null ||
+                  rvol !== null) && (
+                  <div className="pt-2 border-t border-[#2a2e39]/80">
+                    <div className="text-[11px] font-semibold text-[#d1d4dc] mb-1.5">
+                      Temel İstatistikler
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
+                      {details?.marketCap !== null && details?.marketCap !== undefined && (
+                        <div>
+                          <div className="text-[#787b86]">Piyasa Değeri</div>
+                          <div className="font-mono tabular-nums text-[#f0f3fa]">
+                            {formatTvCompactVolume(details.marketCap)}
+                          </div>
+                        </div>
+                      )}
+                      {rvol !== null && (
+                        <div>
+                          <div className="text-[#787b86]">Göreceli Hacim</div>
+                          <div className="font-mono tabular-nums text-[#f0f3fa]">
+                            {rvol.toFixed(2).replace('.', ',')}x
+                          </div>
+                        </div>
+                      )}
+                      {details?.peRatio !== null && details?.peRatio !== undefined && (
+                        <div>
+                          <div className="text-[#787b86]">F/K Oranı (TTM)</div>
+                          <div className="font-mono tabular-nums text-[#f0f3fa]">
+                            {details.peRatio.toFixed(2).replace('.', ',')}
+                          </div>
+                        </div>
+                      )}
+                      {details?.eps !== null && details?.eps !== undefined && (
+                        <div>
+                          <div className="text-[#787b86]">HBK (TTM)</div>
+                          <div className="font-mono tabular-nums text-[#f0f3fa]">
+                            {details.eps.toFixed(2).replace('.', ',')}
+                          </div>
+                        </div>
+                      )}
+                      {details?.beta !== null && details?.beta !== undefined && (
+                        <div>
+                          <div className="text-[#787b86]">Beta (1Y)</div>
+                          <div className="font-mono tabular-nums text-[#f0f3fa]">
+                            {details.beta.toFixed(2).replace('.', ',')}
+                          </div>
+                        </div>
+                      )}
+                      {details?.dividendYield !== null && details?.dividendYield !== undefined && (
+                        <div>
+                          <div className="text-[#787b86]">Temettü Verimi</div>
+                          <div className="font-mono tabular-nums text-[#f0f3fa]">
+                            %{details.dividendYield.toFixed(2).replace('.', ',')}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )
               )}
 
               {/* TRADINGVIEW 6'LI PERFORMANS IZGARASI */}

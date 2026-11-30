@@ -8,7 +8,6 @@
 
 import {
   CHART_LIMITS,
-  FIBONACCI_LEVELS,
   INDICATOR_MAP,
   INDICATOR_PERIODS,
   TIMEFRAME_SPECS,
@@ -51,6 +50,8 @@ import {
   PineXloc,
 } from '../types/pine';
 import {
+  computeFibonacciHorizontalBounds,
+  computeFibonacciLevelPrices,
   computeNicePriceTicks,
   computeVisiblePriceRange,
   formatCandleTimestamp,
@@ -1376,10 +1377,18 @@ function drawSingleObject(
       const y1 = toY(drawing.p1.price);
       const x2 = toX(drawing.p2.index);
       const y2 = toY(drawing.p2.price);
-      const leftX = Math.min(x1, x2);
-      const rightX = Math.max(x1, x2);
-      const width = Math.max(rightX - leftX, 40);
+      const { drawLeftX, drawRightX } = computeFibonacciHorizontalBounds(
+        x1,
+        x2,
+        pane,
+        drawing
+      );
+      const drawWidth = Math.max(1, drawRightX - drawLeftX);
+      const showBackground = drawing.showBackground !== false;
+      const showPrices = drawing.showPrices !== false;
+      const labelPos = drawing.labelPosition === 'right' ? 'right' : 'left';
 
+      // Çapraz trend kılavuzu (her zaman p1 -> p2 arasında kalır, TradingView standardı)
       ctx.save();
       ctx.strokeStyle = 'rgba(149, 152, 161, 0.45)';
       ctx.lineWidth = 1;
@@ -1390,40 +1399,58 @@ function drawSingleObject(
       ctx.stroke();
       ctx.restore();
 
-      const priceDiff = drawing.p1.price - drawing.p2.price;
-      const computedLevels = FIBONACCI_LEVELS.map((lvl) => {
-        const levelPrice = drawing.p2.price + priceDiff * lvl.ratio;
-        return { ...lvl, price: levelPrice, y: toY(levelPrice) };
-      });
+      const computedLevels = computeFibonacciLevelPrices(drawing).map((lvl) => ({
+        ...lvl,
+        y: toY(lvl.price),
+      }));
 
-      for (let i = 0; i < computedLevels.length - 1; i++) {
-        const curr = computedLevels[i];
-        const next = computedLevels[i + 1];
-        ctx.fillStyle = curr.fill;
-        ctx.fillRect(leftX, Math.min(curr.y, next.y), width, Math.abs(next.y - curr.y));
+      // Opsiyonel yarı saydam seviye arası dolgular (sağa/sola uzatma sınırını takip eder)
+      if (showBackground) {
+        for (let i = 0; i < computedLevels.length - 1; i++) {
+          const curr = computedLevels[i];
+          const next = computedLevels[i + 1];
+          ctx.fillStyle = curr.fill;
+          ctx.fillRect(
+            drawLeftX,
+            Math.min(curr.y, next.y),
+            drawWidth,
+            Math.abs(next.y - curr.y)
+          );
+        }
       }
 
       ctx.font = FONT_MONO_10;
       ctx.textBaseline = 'bottom';
-      ctx.textAlign = 'left';
+
+      // Sağa veya sola uzatıldığında grafik kaydırılsa bile etiketler görünür alanda okunur kalır
+      const visibleLeftX = Math.max(pane.x, drawLeftX);
+      const visibleRightX = Math.min(pane.x + pane.width, drawRightX);
+      const labelX =
+        labelPos === 'right' ? visibleRightX - 8 : visibleLeftX + 6;
+      const shouldDrawLabel = visibleRightX - visibleLeftX >= 28;
 
       for (const lvl of computedLevels) {
         const ly = snapPx(lvl.y);
+        const isGolden = lvl.ratio === 0.618 || lvl.ratio === 0.5;
         ctx.save();
         ctx.strokeStyle = lvl.color;
-        ctx.lineWidth = lvl.ratio === 0.618 || lvl.ratio === 0.5 ? 1.5 : 1;
+        ctx.lineWidth = isGolden
+          ? Math.max(1.5, drawing.lineWidth)
+          : Math.max(1, drawing.lineWidth * 0.65);
         if (drawing.lineStyle === LineStyle.DASHED) ctx.setLineDash([5, 3]);
         ctx.beginPath();
-        ctx.moveTo(leftX, ly);
-        ctx.lineTo(leftX + width, ly);
+        ctx.moveTo(drawLeftX, ly);
+        ctx.lineTo(drawRightX, ly);
         ctx.stroke();
 
-        ctx.fillStyle = lvl.color;
-        ctx.fillText(
-          `${lvl.label}  (${currencySymbol}${formatTryPrice(lvl.price, priceDecimals)})`,
-          leftX + 6,
-          ly - 3
-        );
+        if (shouldDrawLabel) {
+          ctx.fillStyle = lvl.color;
+          ctx.textAlign = labelPos === 'right' ? 'right' : 'left';
+          const text = showPrices
+            ? `${lvl.label} (${currencySymbol}${formatTryPrice(lvl.price, priceDecimals)})`
+            : lvl.label;
+          ctx.fillText(text, labelX, ly - 3);
+        }
         ctx.restore();
       }
       break;
@@ -1885,12 +1912,20 @@ function drawDrawingLabel(
       const y1 = toY(drawing.p1.price);
       const x2 = toX(drawing.p2.index);
       const y2 = toY(drawing.p2.price);
+      const { drawLeftX, drawRightX } = computeFibonacciHorizontalBounds(
+        x1,
+        x2,
+        pane,
+        drawing
+      );
+      const clampedLeft = Math.max(pane.x, drawLeftX);
+      const clampedRight = Math.min(pane.x + pane.width, drawRightX);
       const ax =
         label.hAlign === 'left'
-          ? Math.min(x1, x2) + 8
+          ? clampedLeft + 8
           : label.hAlign === 'right'
-            ? Math.max(x1, x2) - 8
-            : (x1 + x2) / 2;
+            ? clampedRight - 8
+            : (clampedLeft + clampedRight) / 2;
       const ay =
         label.vAlign === 'top'
           ? Math.min(y1, y2) - blockH / 2 - 6
@@ -2190,6 +2225,102 @@ function drawDynamicSubPane(
         formatVal: formatVolumeCompact,
         lastVal: lastC ? lastC.volume : null,
         badgeColor: lastC && lastC.close >= lastC.open ? TV_COLORS.BULL : TV_COLORS.BEAR,
+      };
+      break;
+    }
+
+    case IndicatorId.RVOL: {
+      let maxRvol = 2.5;
+      for (let i = startIndex; i <= endIndex; i++) {
+        const v = series.rvol20[i];
+        if (v !== null && v > maxRvol) maxRvol = v;
+      }
+      const scaleMax = Math.ceil(maxRvol * 1.12 * 10) / 10;
+      const valToY = (v: number) => subPaneValueToY(v, 0, scaleMax, pane, padTop, 2);
+
+      // 1.0x baz çizgisi, 1.5x yüksek hacim ve 2.0x patlama eşik çizgileri
+      const y10 = snapPx(valToY(1.0));
+      const y15 = snapPx(valToY(INDICATOR_PERIODS.RVOL_HIGH_THRESHOLD));
+      const y20 = snapPx(valToY(INDICATOR_PERIODS.RVOL_EXTREME_THRESHOLD));
+
+      ctx.save();
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+
+      ctx.strokeStyle = 'rgba(120, 123, 134, 0.55)';
+      ctx.beginPath();
+      ctx.moveTo(0, y10);
+      ctx.lineTo(pane.width, y10);
+      ctx.stroke();
+
+      if (INDICATOR_PERIODS.RVOL_HIGH_THRESHOLD < scaleMax) {
+        ctx.strokeStyle = 'rgba(41, 98, 255, 0.35)';
+        ctx.beginPath();
+        ctx.moveTo(0, y15);
+        ctx.lineTo(pane.width, y15);
+        ctx.stroke();
+      }
+
+      if (INDICATOR_PERIODS.RVOL_EXTREME_THRESHOLD < scaleMax) {
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.42)';
+        ctx.beginPath();
+        ctx.moveTo(0, y20);
+        ctx.lineTo(pane.width, y20);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Histogram barları (yüksek/olağanüstü hacim patlamalarını anında ayırır)
+      const barWidth = Math.max(1, Math.floor(viewport.candleSpacing * 0.72));
+      const halfBar = Math.floor(barWidth / 2);
+      const baseY = pane.y + pane.height - 2;
+
+      for (let i = startIndex; i <= endIndex; i++) {
+        const v = series.rvol20[i];
+        if (v === null) continue;
+        const c = candles[i];
+        const cx = Math.round(indexToX(i, candles.length, viewport, pane.width));
+        const topY = valToY(v);
+        const h = Math.max(1, Math.round(baseY - topY));
+
+        if (v >= INDICATOR_PERIODS.RVOL_EXTREME_THRESHOLD) {
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.88)';
+        } else if (v >= INDICATOR_PERIODS.RVOL_HIGH_THRESHOLD) {
+          ctx.fillStyle = 'rgba(41, 98, 255, 0.82)';
+        } else if (v >= INDICATOR_PERIODS.RVOL_LOW_THRESHOLD) {
+          ctx.fillStyle =
+            c.close >= c.open ? 'rgba(38, 166, 154, 0.62)' : 'rgba(239, 83, 80, 0.62)';
+        } else {
+          ctx.fillStyle = 'rgba(120, 123, 134, 0.42)';
+        }
+        ctx.fillRect(cx - halfBar, baseY - h, barWidth, h);
+      }
+
+      const lastRvol = findLastValid(series.rvol20);
+      const badgeColor =
+        lastRvol === null
+          ? '#787b86'
+          : lastRvol >= INDICATOR_PERIODS.RVOL_EXTREME_THRESHOLD
+            ? '#f59e0b'
+            : lastRvol >= INDICATOR_PERIODS.RVOL_HIGH_THRESHOLD
+              ? '#2962ff'
+              : lastRvol >= INDICATOR_PERIODS.RVOL_LOW_THRESHOLD
+                ? TV_COLORS.BULL
+                : '#787b86';
+
+      result = {
+        id: subPane.id,
+        pane,
+        min: 0,
+        max: scaleMax,
+        padTop,
+        padBottom: 2,
+        ticks: [scaleMax, INDICATOR_PERIODS.RVOL_EXTREME_THRESHOLD, 1.0].filter(
+          (t, idx, arr) => t <= scaleMax && arr.indexOf(t) === idx
+        ),
+        formatVal: (v) => `${v.toFixed(2)}x`,
+        lastVal: lastRvol,
+        badgeColor,
       };
       break;
     }

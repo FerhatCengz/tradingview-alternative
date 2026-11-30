@@ -39,6 +39,8 @@ interface WatchlistSidebarProps {
   readonly activeCategoryId: string;
   readonly activeSymbol: string;
   readonly activeCandles: ReadonlyArray<Candle>;
+  readonly activeTimeframe?: TimeframeKey;
+  readonly isReplayMode?: boolean;
   readonly addPromptTrigger: number;
   readonly width: number;
   readonly detailsHeight: number;
@@ -68,6 +70,8 @@ export function WatchlistSidebar({
   activeCategoryId,
   activeSymbol,
   activeCandles,
+  activeTimeframe = TimeframeKey.D1,
+  isReplayMode = false,
   addPromptTrigger,
   width,
   detailsHeight,
@@ -760,10 +764,12 @@ export function WatchlistSidebar({
         })}
       </div>
 
-      {/* Seçili Enstrüman TradingView Detay Kartı (Canlı Şirket Unvanı, Hacim Çubuğu, Aralıklar & Performans) */}
+      {/* Seçili Enstrüman TradingView Detay Kartı (Canlı veya Çubuk Tekrarı Anına Senkronize) */}
       <SymbolDetailsPanel
         meta={activeMeta}
         candles={activeCandles}
+        timeframe={activeTimeframe}
+        isReplayMode={isReplayMode}
         height={detailsHeight}
         collapsed={detailsCollapsed}
         isResizing={isResizingDetails}

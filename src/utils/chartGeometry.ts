@@ -7,7 +7,14 @@
  * DOM'a bağımlılığı olmadığı için deterministik ve kolayca test edilebilir.
  */
 
-import { CHART_LIMITS, INDICATOR_MAP, WORKSPACE_RESIZE_LIMITS } from '../constants/market';
+import {
+  CHART_LIMITS,
+  DEFAULT_FIBONACCI_ENABLED_LEVELS,
+  FIBONACCI_LEVELS,
+  FibLevelSpec,
+  INDICATOR_MAP,
+  WORKSPACE_RESIZE_LIMITS,
+} from '../constants/market';
 import {
   ActiveIndicator,
   Candle,
@@ -15,6 +22,7 @@ import {
   ChartPoint,
   DrawingObject,
   DrawingToolType,
+  FibonacciDrawing,
   HitTestResult,
   IndicatorId,
   MagnetSnapResult,
@@ -26,6 +34,64 @@ import {
   ViewportState,
 } from '../types/chart';
 import { PineCompiledScript } from '../types/pine';
+
+export interface ComputedFibonacciLevel extends FibLevelSpec {
+  readonly price: number;
+}
+
+/**
+ * Fibonacci çiziminin aktif oranlarını ve ters çevirme (reverse) seçeneğine göre
+ * seviye fiyatlarını tek bir merkezden hesaplar (Canvas çizimi ve hit-test uyumu için).
+ */
+export function computeFibonacciLevelPrices(
+  drawing: FibonacciDrawing
+): ReadonlyArray<ComputedFibonacciLevel> {
+  const activeRatioSet =
+    Array.isArray(drawing.enabledLevels) && drawing.enabledLevels.length > 0
+      ? new Set(drawing.enabledLevels)
+      : new Set(DEFAULT_FIBONACCI_ENABLED_LEVELS);
+
+  const selectedSpecs = FIBONACCI_LEVELS.filter((lvl) => activeRatioSet.has(lvl.ratio));
+  const effectiveSpecs =
+    selectedSpecs.length > 0
+      ? selectedSpecs
+      : FIBONACCI_LEVELS.filter((lvl) => lvl.defaultEnabled);
+
+  const startPrice = drawing.reverse ? drawing.p1.price : drawing.p2.price;
+  const endPrice = drawing.reverse ? drawing.p2.price : drawing.p1.price;
+  const priceDiff = endPrice - startPrice;
+
+  return effectiveSpecs.map((lvl) => ({
+    ...lvl,
+    price: startPrice + priceDiff * lvl.ratio,
+  }));
+}
+
+/**
+ * Fibonacci yatay çizgileri ve arka plan bantları için opsiyonel sola/sağa uzatma
+ * sınırlarını (piksel cinsinden) hesaplar.
+ */
+export function computeFibonacciHorizontalBounds(
+  x1: number,
+  x2: number,
+  pane: PanelRect,
+  drawing: FibonacciDrawing
+): {
+  readonly rawLeftX: number;
+  readonly rawRightX: number;
+  readonly drawLeftX: number;
+  readonly drawRightX: number;
+} {
+  const rawLeftX = Math.min(x1, x2);
+  const rawRightX = Math.max(Math.max(x1, x2), rawLeftX + 40);
+  const paneLeft = pane.x;
+  const paneRight = pane.x + pane.width;
+
+  const drawLeftX = drawing.extendLeft ? Math.min(paneLeft, rawLeftX) : rawLeftX;
+  const drawRightX = drawing.extendRight ? Math.max(paneRight, rawRightX) : rawRightX;
+
+  return { rawLeftX, rawRightX, drawLeftX, drawRightX };
+}
 
 /**
  * Ana grafik, yerleşik alt paneller (Hacim, RSI, MACD, vb.) ve overlay=false olan
@@ -78,7 +144,9 @@ export function computeChartLayout(
     ...subIndicators.map((ind) => ({
       key: ind.id as string,
       defaultRatio:
-        ind.id === IndicatorId.VOLUME ? CHART_LIMITS.VOLUME_PANE_RATIO : CHART_LIMITS.RSI_PANE_RATIO,
+        ind.id === IndicatorId.VOLUME || ind.id === IndicatorId.RVOL
+          ? CHART_LIMITS.VOLUME_PANE_RATIO
+          : CHART_LIMITS.RSI_PANE_RATIO,
       isCollapsed: Boolean(options?.collapsedPanes?.has(ind.id)),
     })),
     ...activePineSubs.map((script) => {
@@ -1079,7 +1147,44 @@ export function hitTestDrawings(
         break;
       }
 
-      case DrawingToolType.FIBONACCI:
+      case DrawingToolType.FIBONACCI: {
+        const x1 = toX(d.p1.index);
+        const y1 = toY(d.p1.price);
+        const x2 = toX(d.p2.index);
+        const y2 = toY(d.p2.price);
+
+        // 1) Çapraz kılavuz çizgisi (p1 - p2) üzerinde tıklama
+        if (distancePointToSegment(px, py, x1, y1, x2, y2) <= tol) {
+          return { drawingId: d.id, handle: null };
+        }
+
+        const bounds = computeFibonacciHorizontalBounds(x1, x2, layout.mainPane, d);
+        const levels = computeFibonacciLevelPrices(d);
+
+        // 2) Sağa/sola uzatılmış olanlar dahil tüm aktif seviye çizgileri üzerinde tıklama
+        if (px >= bounds.drawLeftX - tol / 2 && px <= bounds.drawRightX + tol / 2) {
+          for (const lvl of levels) {
+            const ly = toY(lvl.price);
+            if (Math.abs(py - ly) <= tol) {
+              return { drawingId: d.id, handle: null };
+            }
+          }
+        }
+
+        // 3) Asıl p1-p2 kutusu içinde herhangi bir noktaya tıklama
+        const minY = Math.min(y1, y2) - tol / 2;
+        const maxY = Math.max(y1, y2) + tol / 2;
+        if (
+          px >= bounds.rawLeftX - tol / 2 &&
+          px <= bounds.rawRightX + tol / 2 &&
+          py >= minY &&
+          py <= maxY
+        ) {
+          return { drawingId: d.id, handle: null };
+        }
+        break;
+      }
+
       case DrawingToolType.RECTANGLE: {
         const x1 = toX(d.p1.index);
         const y1 = toY(d.p1.price);
