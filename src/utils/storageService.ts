@@ -325,6 +325,8 @@ export function saveFavoriteIndicators(favorites: ReadonlyArray<IndicatorId>): v
   }
 }
 
+const WATCHLIST_MULTIMARKET_MIGRATION_KEY = 'bist_tv_watchlist_multimarket_v1';
+
 export function loadWatchlistCategories(): ReadonlyArray<WatchlistCategory> {
   try {
     const raw = window.localStorage.getItem(WATCHLIST_CATEGORIES_STORAGE_KEY);
@@ -343,7 +345,24 @@ export function loadWatchlistCategories(): ReadonlyArray<WatchlistCategory> {
               )
             ),
           }));
-        if (valid.length > 0) return valid;
+        if (valid.length > 0) {
+          // Mevcut BIST kullanıcılarının listesini bozmadan Kripto/Forex/Emtia/ABD bölümlerini 1 kez ekle
+          const alreadyMigrated =
+            window.localStorage.getItem(WATCHLIST_MULTIMARKET_MIGRATION_KEY) === '1';
+          if (!alreadyMigrated) {
+            const existingIds = new Set(valid.map((c) => c.id));
+            const newMarketSections = DEFAULT_WATCHLIST_CATEGORIES.filter(
+              (def) => def.id !== 'cat_bist_ana' && !existingIds.has(def.id)
+            );
+            window.localStorage.setItem(WATCHLIST_MULTIMARKET_MIGRATION_KEY, '1');
+            if (newMarketSections.length > 0) {
+              const merged = [...valid, ...newMarketSections];
+              saveWatchlistCategories(merged);
+              return merged;
+            }
+          }
+          return valid;
+        }
       }
     }
 
@@ -359,6 +378,7 @@ export function loadWatchlistCategories(): ReadonlyArray<WatchlistCategory> {
           )
         );
         if (legacySymbols.length > 0) {
+          window.localStorage.setItem(WATCHLIST_MULTIMARKET_MIGRATION_KEY, '1');
           return [
             {
               id: 'cat_bist_ana',
@@ -373,6 +393,7 @@ export function loadWatchlistCategories(): ReadonlyArray<WatchlistCategory> {
       }
     }
 
+    window.localStorage.setItem(WATCHLIST_MULTIMARKET_MIGRATION_KEY, '1');
     return DEFAULT_WATCHLIST_CATEGORIES;
   } catch {
     return DEFAULT_WATCHLIST_CATEGORIES;

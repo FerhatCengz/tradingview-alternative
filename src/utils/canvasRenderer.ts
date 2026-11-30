@@ -84,6 +84,8 @@ export interface RenderChartParams {
   readonly highlightedCandleIndex?: number | null;
   readonly replaySelectIndex?: number | null;
   readonly pineOutputs?: ReadonlyArray<PineCompiledScript>;
+  readonly priceDecimals?: number;
+  readonly currencySymbol?: string;
 }
 
 interface SubPaneScale {
@@ -200,6 +202,8 @@ export function renderTradingChart(params: RenderChartParams): void {
     highlightedCandleIndex,
     replaySelectIndex,
     pineOutputs = [],
+    priceDecimals,
+    currencySymbol = '₺',
   } = params;
 
   const visiblePineOverlays = pineOutputs.filter(
@@ -570,7 +574,9 @@ export function renderTradingChart(params: RenderChartParams): void {
         viewport,
         layout,
         minPrice,
-        maxPrice
+        maxPrice,
+        priceDecimals,
+        currencySymbol
       );
     }
     if (draftDrawing) {
@@ -582,7 +588,9 @@ export function renderTradingChart(params: RenderChartParams): void {
         viewport,
         layout,
         minPrice,
-        maxPrice
+        maxPrice,
+        priceDecimals,
+        currencySymbol
       );
     }
   }
@@ -597,7 +605,9 @@ export function renderTradingChart(params: RenderChartParams): void {
       layout,
       minPrice,
       maxPrice,
-      timeframe
+      timeframe,
+      priceDecimals,
+      currencySymbol
     );
   }
 
@@ -696,7 +706,8 @@ export function renderTradingChart(params: RenderChartParams): void {
     subPaneScales,
     drawingsVisible ? drawings : [],
     draftDrawing,
-    crosshair
+    crosshair,
+    priceDecimals
   );
 
   // 7. Alt Zaman Ekseni
@@ -1227,7 +1238,9 @@ function drawSingleObject(
   viewport: ViewportState,
   layout: ChartLayout,
   minPrice: number,
-  maxPrice: number
+  maxPrice: number,
+  priceDecimals?: number,
+  currencySymbol: string = '₺'
 ): void {
   const pane = layout.mainPane;
   const toX = (idx: number) => indexToX(idx, candleCount, viewport, pane.width);
@@ -1399,7 +1412,11 @@ function drawSingleObject(
         ctx.stroke();
 
         ctx.fillStyle = lvl.color;
-        ctx.fillText(`${lvl.label}  (₺${formatTryPrice(lvl.price)})`, leftX + 6, ly - 3);
+        ctx.fillText(
+          `${lvl.label}  (${currencySymbol}${formatTryPrice(lvl.price, priceDecimals)})`,
+          leftX + 6,
+          ly - 3
+        );
         ctx.restore();
       }
       break;
@@ -1483,7 +1500,7 @@ function drawSingleObject(
       if (profitH >= 18) {
         ctx.fillStyle = '#a7f3d0';
         ctx.fillText(
-          `TP: ₺${formatTryPrice(drawing.targetPrice)} (+%${rewardPct.toFixed(2)})`,
+          `TP: ${currencySymbol}${formatTryPrice(drawing.targetPrice, priceDecimals)} (+%${rewardPct.toFixed(2)})`,
           leftX + 6,
           profitTop + profitH / 2
         );
@@ -1492,13 +1509,13 @@ function drawSingleObject(
       if (lossH >= 18) {
         ctx.fillStyle = '#fecaca';
         ctx.fillText(
-          `SL: ₺${formatTryPrice(drawing.stopPrice)} (-%${riskPct.toFixed(2)})`,
+          `SL: ${currencySymbol}${formatTryPrice(drawing.stopPrice, priceDecimals)} (-%${riskPct.toFixed(2)})`,
           leftX + 6,
           lossTop + lossH / 2
         );
       }
 
-      const badgeText = `${isLong ? 'ALIŞ' : 'SATIŞ'} · Giriş ₺${formatTryPrice(drawing.entryPrice)} · R:R ${rrRatio.toFixed(2)}`;
+      const badgeText = `${isLong ? 'ALIŞ' : 'SATIŞ'} · Giriş ${currencySymbol}${formatTryPrice(drawing.entryPrice, priceDecimals)} · R:R ${rrRatio.toFixed(2)}`;
       const badgeW = ctx.measureText(badgeText).width + 14;
       const badgeH = 18;
       const badgeX = leftX + Math.max(0, (boxW - badgeW) / 2);
@@ -1922,7 +1939,9 @@ function drawMeasureOverlay(
   layout: ChartLayout,
   minPrice: number,
   maxPrice: number,
-  timeframe: TimeframeKey
+  timeframe: TimeframeKey,
+  priceDecimals?: number,
+  currencySymbol: string = '₺'
 ): void {
   const pane = layout.mainPane;
   const x1 = indexToX(measure.p1.index, candleCount, viewport, pane.width);
@@ -1931,7 +1950,7 @@ function drawMeasureOverlay(
   const y2 = priceToY(measure.p2.price, minPrice, maxPrice, pane, viewport.logScale);
 
   const priceDiff = measure.p2.price - measure.p1.price;
-  const pctDiff = (priceDiff / Math.max(0.001, measure.p1.price)) * 100;
+  const pctDiff = (priceDiff / Math.max(0.0001, measure.p1.price)) * 100;
   const isPositive = priceDiff >= 0;
   const color = isPositive ? '#2962ff' : '#ef5350';
   const fill = isPositive ? 'rgba(41, 98, 255, 0.22)' : 'rgba(239, 83, 80, 0.22)';
@@ -1961,7 +1980,8 @@ function drawMeasureOverlay(
   // Bilgi kartı
   const bars = Math.round(Math.abs(measure.p2.index - measure.p1.index));
   const durationSec = bars * TIMEFRAME_SPECS[timeframe].stepSeconds;
-  const line1 = `${priceDiff >= 0 ? '+' : ''}${formatTryPrice(priceDiff)} ₺  (${pctDiff >= 0 ? '+' : ''}${pctDiff.toFixed(2)}%)`;
+  const unitSuffix = currencySymbol ? ` ${currencySymbol}` : '';
+  const line1 = `${priceDiff >= 0 ? '+' : ''}${formatTryPrice(priceDiff, priceDecimals)}${unitSuffix}  (${pctDiff >= 0 ? '+' : ''}${pctDiff.toFixed(2)}%)`;
   const line2 = `${bars} çubuk · ${formatDurationCompact(durationSec)}`;
 
   ctx.font = FONT_MONO_11;
@@ -2651,13 +2671,14 @@ function drawPaneDividers(ctx: CanvasRenderingContext2D, layout: ChartLayout): v
 function formatAxisPrice(
   price: number,
   percentScale: boolean,
-  percentBasePrice: number
+  percentBasePrice: number,
+  priceDecimals?: number
 ): string {
   if (percentScale && percentBasePrice > 0) {
     const pct = ((price - percentBasePrice) / percentBasePrice) * 100;
     return `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`;
   }
-  return formatTryPrice(price);
+  return formatTryPrice(price, priceDecimals);
 }
 
 function drawRightAxis(
@@ -2672,7 +2693,8 @@ function drawRightAxis(
   subPaneScales: ReadonlyMap<string, SubPaneScale>,
   drawings: ReadonlyArray<DrawingObject>,
   draftDrawing: DrawingObject | null,
-  crosshair: CrosshairState
+  crosshair: CrosshairState,
+  priceDecimals?: number
 ): void {
   const axisX = layout.mainPane.width;
   const axisW = layout.priceAxisWidth;
@@ -2689,7 +2711,7 @@ function drawRightAxis(
     const y = priceToY(tick, minPrice, maxPrice, layout.mainPane, viewport.logScale);
     if (y < 10 || y > layout.mainPane.height - 10) continue;
     ctx.fillText(
-      formatAxisPrice(tick, viewport.percentScale, percentBasePrice),
+      formatAxisPrice(tick, viewport.percentScale, percentBasePrice, priceDecimals),
       axisX + 8,
       y
     );
@@ -2706,7 +2728,7 @@ function drawRightAxis(
       axisX + 1,
       y,
       axisW - 2,
-      formatAxisPrice(d.price, viewport.percentScale, percentBasePrice),
+      formatAxisPrice(d.price, viewport.percentScale, percentBasePrice, priceDecimals),
       d.color,
       '#ffffff'
     );
@@ -2722,7 +2744,7 @@ function drawRightAxis(
       axisX + 1,
       lastY,
       axisW - 2,
-      formatAxisPrice(lastCandle.close, viewport.percentScale, percentBasePrice),
+      formatAxisPrice(lastCandle.close, viewport.percentScale, percentBasePrice, priceDecimals),
       bg,
       '#ffffff'
     );
@@ -2790,7 +2812,7 @@ function drawRightAxis(
         axisX + 1,
         crosshair.y,
         axisW - 2,
-        formatAxisPrice(p, viewport.percentScale, percentBasePrice),
+        formatAxisPrice(p, viewport.percentScale, percentBasePrice, priceDecimals),
         TV_COLORS.LABEL_BG,
         TV_COLORS.TEXT_BRIGHT
       );

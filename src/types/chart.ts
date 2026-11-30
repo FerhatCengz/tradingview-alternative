@@ -56,13 +56,33 @@ export interface Candle {
   readonly volume: number;
 }
 
+export enum MarketAssetClass {
+  BIST = 'BIST',
+  CRYPTO = 'CRYPTO',
+  FOREX = 'FOREX',
+  COMMODITY = 'COMMODITY',
+  US_STOCK = 'US_STOCK',
+  INDEX = 'INDEX',
+}
+
 export interface StockMeta {
   readonly symbol: string;
+  readonly yahooSymbol: string;
+  readonly market: MarketAssetClass;
+  readonly exchange: string;
+  readonly currency: string;
+  readonly currencySymbol: string;
+  readonly decimals: number;
   readonly name: string;
   readonly sector: string;
   readonly basePrice: number;
   readonly dailyVolatility: number;
   readonly avgVolume: number;
+  readonly aliases?: ReadonlyArray<string>;
+  /** TradingView s3-symbol-logo SVG kimliği (örn. "crypto/XTVCBTC", "turk-hava-yollari", "country/US") */
+  readonly logoId?: string;
+  /** Çift bayraklı Forex pariteleri için karşıt para birimi SVG kimliği (örn. "country/TR") */
+  readonly secondaryLogoId?: string;
 }
 
 export interface TimeframeSpec {

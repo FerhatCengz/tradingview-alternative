@@ -60,6 +60,7 @@ import { PineTableOverlay } from './components/PineTableOverlay';
 import { ReplayControlBar, ReplayPhase } from './components/ReplayControlBar';
 import { SecondaryChartPane } from './components/SecondaryChartPane';
 import { ShortcutsModal } from './components/ShortcutsModal';
+import { SymbolLogo } from './components/SymbolLogo';
 import { WatchlistSidebar } from './components/WatchlistSidebar';
 import {
   BOTTOM_RANGE_PRESETS,
@@ -70,6 +71,8 @@ import {
   DEFAULT_TOOL_COLOR,
   DRAWING_COLORS,
   INDICATOR_MAP,
+  MARKET_CLASS_META,
+  MARKET_CLASS_ORDER,
   MULTICHART_SPLIT_LIMITS,
   MultiChartTemplateId,
   RangePreset,
@@ -101,6 +104,7 @@ import {
   IndicatorSeries,
   LineStyle,
   MagnetSnapResult,
+  MarketAssetClass,
   MeasureOverlay,
   MultiChartConfig,
   SyncedTimeRange,
@@ -119,6 +123,7 @@ import {
   computeChartLayout,
   computeVisiblePriceRange,
   drawingNeedsTimestampMigration,
+  formatAssetPrice,
   formatCandleTimestamp,
   formatTryPrice,
   formatVolumeCompact,
@@ -440,6 +445,7 @@ export default function App() {
   // --- Popover & Bağlam Menüsü Durumları ---
   const [stockMenuOpen, setStockMenuOpen] = useState<boolean>(false);
   const [stockQuery, setStockQuery] = useState<string>('');
+  const [selectedMarketTab, setSelectedMarketTab] = useState<'ALL' | MarketAssetClass>('ALL');
   const [chartStyleMenuOpen, setChartStyleMenuOpen] = useState<boolean>(false);
   const [indicatorsModalOpen, setIndicatorsModalOpen] = useState<boolean>(false);
   const [saveMenuOpen, setSaveMenuOpen] = useState<boolean>(false);
@@ -1205,6 +1211,8 @@ export default function App() {
         highlightedCandleIndex: highlightedDateIdx,
         replaySelectIndex: replayPhase === 'selecting' ? replayHoverIndex : null,
         pineOutputs: compiledPineOutputs,
+        priceDecimals: stockMeta.decimals,
+        currencySymbol: stockMeta.currencySymbol,
       });
       ctx.restore();
     });
@@ -1228,6 +1236,8 @@ export default function App() {
     magnetSnap,
     highlightedDateIdx,
     replayPhase,
+    stockMeta.currencySymbol,
+    stockMeta.decimals,
     replayHoverIndex,
     compiledPineOutputs,
   ]);
@@ -1569,20 +1579,30 @@ export default function App() {
           Exclude<MultiChartTemplateId, 'mtf'>,
           { preset: ChartLayoutPreset; label: string; symbols: ReadonlyArray<string> }
         > = {
+          macro: {
+            preset: '4',
+            label: 'Küresel Makro (XU100 · USDTRY · XAUUSD · BTCUSDT)',
+            symbols: ['XU100', 'USDTRY', 'XAUUSD', 'BTCUSDT'],
+          },
+          crypto: {
+            preset: '4',
+            label: 'Kripto Majörler (BTCUSDT · ETHUSDT · SOLUSDT · XRPUSDT)',
+            symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT'],
+          },
+          forex_cmd: {
+            preset: '4',
+            label: 'Forex & Emtia (EURUSD · USDTRY · XAUUSD · USOIL)',
+            symbols: ['EURUSD', 'USDTRY', 'XAUUSD', 'USOIL'],
+          },
           banks: {
             preset: '4',
-            label: 'Bankacılık 4\'lü (AKBNK · GARAN · YKBNK · ISCTR)',
+            label: 'BIST Bankacılık (AKBNK · GARAN · YKBNK · ISCTR)',
             symbols: ['AKBNK', 'GARAN', 'YKBNK', 'ISCTR'],
-          },
-          industrials: {
-            preset: '4',
-            label: 'Sanayi & Havacılık 4\'lü (THYAO · ASELS · EREGL · TUPRS)',
-            symbols: ['THYAO', 'ASELS', 'EREGL', 'TUPRS'],
           },
           scanner6: {
             preset: '6',
-            label: '6\'lı BIST30 Tarama Matrisi',
-            symbols: ['THYAO', 'GARAN', 'AKBNK', 'ASELS', 'EREGL', 'BIMAS'],
+            label: '6’lı Çoklu Piyasa Tarama (THYAO · BTCUSDT · XAUUSD · EURUSD · NVDA · SPX)',
+            symbols: ['THYAO', 'BTCUSDT', 'XAUUSD', 'EURUSD', 'NVDA', 'SPX'],
           },
         };
 
@@ -2422,7 +2442,7 @@ export default function App() {
 
       const placeOrSelectHorizontal = (hint: string) => {
         if (st.crosshair.visible && st.crosshair.hoveredPrice !== null) {
-          const price = Math.max(0.01, st.crosshair.hoveredPrice);
+          const price = Math.max(0.0001, st.crosshair.hoveredPrice);
           const hLine: DrawingObject = {
             id: createUniqueId(),
             type: DrawingToolType.HORIZONTAL,
@@ -2433,7 +2453,10 @@ export default function App() {
           };
           commitDrawings((prev) => [...prev, hLine]);
           setSelectedDrawingId(hLine.id);
-          showShortcutToast(`Yatay Çizgi Eklendi · ₺${formatTryPrice(price)} (${hint})`);
+          const meta = resolveStockMeta(symbol);
+          showShortcutToast(
+            `Yatay Çizgi Eklendi · ${meta.currencySymbol}${formatAssetPrice(price, meta.decimals)} (${hint})`
+          );
         } else {
           activateTool(DrawingToolType.HORIZONTAL, `Yatay Çizgi Aracı (${hint})`);
         }
@@ -2893,14 +2916,19 @@ export default function App() {
 
   const filteredStocks = useMemo(() => {
     const q = stockQuery.trim().toUpperCase();
-    if (!q) return DEFAULT_BIST_STOCKS;
-    return DEFAULT_BIST_STOCKS.filter(
-      (s) =>
+    return DEFAULT_BIST_STOCKS.filter((s) => {
+      if (selectedMarketTab !== 'ALL' && s.market !== selectedMarketTab) return false;
+      if (!q) return true;
+      return (
         s.symbol.includes(q) ||
+        s.yahooSymbol.toUpperCase().includes(q) ||
         s.name.toUpperCase().includes(q) ||
-        s.sector.toUpperCase().includes(q)
-    );
-  }, [stockQuery]);
+        s.sector.toUpperCase().includes(q) ||
+        s.exchange.toUpperCase().includes(q) ||
+        (s.aliases?.some((a) => a.toUpperCase().includes(q)) ?? false)
+      );
+    });
+  }, [stockQuery, selectedMarketTab]);
 
   const handleToggleIndicator = useCallback(
     (id: IndicatorId) => {
@@ -4191,26 +4219,33 @@ export default function App() {
       <header className="h-11 shrink-0 bg-[#1e222d] border-b border-[#2a2e39] px-2.5 flex items-center justify-between gap-2 z-30">
         {/* Sol Grup: Sembol · Zaman Dilimi · Grafik Stili · Göstergeler · Geri/İleri Al */}
         <div className="flex items-center gap-1.5 min-w-0">
-          {/* BIST Hisse Arama & Seçim Kutusu */}
+          {/* Çoklu Piyasa Sembol Arama & Seçim Kutusu (BIST · Kripto · Forex · Emtia · ABD · Endeks) */}
           <div className="relative" ref={stockDropdownRef}>
             <button
               type="button"
               onClick={() => setStockMenuOpen((prev) => !prev)}
               className="flex items-center gap-2 h-8 px-2.5 rounded bg-[#131722] hover:bg-[#2a2e39] border border-[#2a2e39] text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="BIST hissesi ara (Klavyeden doğrudan harf yazabilirsiniz)"
+              title="Sembol ara: BIST, Kripto, Forex, Emtia, ABD Hisse, Endeks (Klavyeden doğrudan yazabilirsiniz)"
             >
-              <Search className="w-3.5 h-3.5 text-[#787b86]" />
+              <SymbolLogo symbol={stockMeta.symbol} meta={stockMeta} size="sm" ringColor="#131722" />
               <span className="font-mono font-semibold text-sm tracking-tight">{symbol}</span>
-              <span className="text-[11px] text-[#787b86] hidden sm:inline">BIST</span>
+              <span
+                className={`px-1.5 py-0.2 rounded border text-[10px] font-mono hidden sm:inline ${MARKET_CLASS_META[stockMeta.market].badgeClass}`}
+              >
+                {stockMeta.exchange}
+              </span>
               <ChevronDown className="w-3.5 h-3.5 text-[#787b86]" />
             </button>
 
             {stockMenuOpen && (
-              <div className="absolute left-0 top-10 w-80 bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl overflow-hidden z-50">
+              <div className="absolute left-0 top-10 w-[430px] max-w-[92vw] bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl overflow-hidden z-50">
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    if (stockQuery.trim()) handleSelectStock(stockQuery);
+                    const firstHit = filteredStocks[0]?.symbol;
+                    if (stockQuery.trim()) {
+                      handleSelectStock(firstHit ?? stockQuery);
+                    }
                   }}
                   className="p-2 border-b border-[#2a2e39] flex items-center gap-2 bg-[#131722]"
                 >
@@ -4220,7 +4255,7 @@ export default function App() {
                     type="text"
                     value={stockQuery}
                     onChange={(e) => setStockQuery(e.target.value)}
-                    placeholder="BIST kodu yazın (THYAO, FROTO, SASA)..."
+                    placeholder="Ara: THYAO, BTC, ALTIN, EURUSD, PETROL, NVDA, SPX..."
                     className="w-full bg-transparent text-xs text-[#f0f3fa] placeholder-[#787b86] outline-none font-mono uppercase"
                   />
                   {stockQuery && (
@@ -4234,6 +4269,39 @@ export default function App() {
                   )}
                 </form>
 
+                {/* Piyasa Kategorisi Sekmeleri (TradingView Sembol Arama Standardı) */}
+                <div className="flex items-center gap-1 px-2 py-1.5 border-b border-[#2a2e39] bg-[#181c27] overflow-x-auto">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMarketTab('ALL')}
+                    className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                      selectedMarketTab === 'ALL'
+                        ? 'bg-[#2962ff] text-white'
+                        : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                    }`}
+                  >
+                    Tümü ({DEFAULT_BIST_STOCKS.length})
+                  </button>
+                  {MARKET_CLASS_ORDER.map((mKey) => {
+                    const mMeta = MARKET_CLASS_META[mKey];
+                    const active = selectedMarketTab === mKey;
+                    return (
+                      <button
+                        key={mKey}
+                        type="button"
+                        onClick={() => setSelectedMarketTab(mKey)}
+                        className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#2962ff] text-white'
+                            : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                        }`}
+                      >
+                        {mMeta.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
                 {stockQuery.trim().length >= 2 &&
                   !DEFAULT_BIST_STOCKS.some(
                     (s) => s.symbol === sanitizeBistSymbol(stockQuery)
@@ -4244,39 +4312,65 @@ export default function App() {
                       className="w-full px-3 py-2 text-left text-xs flex items-center justify-between bg-[#2962ff]/15 hover:bg-[#2962ff]/25 text-[#f0f3fa] border-b border-[#2a2e39] cursor-pointer"
                     >
                       <span>
-                        <strong className="font-mono">{sanitizeBistSymbol(stockQuery)}.IS</strong>{' '}
-                        hissesini aç
+                        <strong className="font-mono">
+                          {resolveStockMeta(stockQuery).yahooSymbol}
+                        </strong>{' '}
+                        enstrümanını canlı aç
                       </span>
                       <span className="text-[11px] text-[#787b86]">Enter</span>
                     </button>
                   )}
 
-                <div className="max-h-72 overflow-y-auto py-1">
-                  {filteredStocks.map((item) => {
-                    const isActive = item.symbol === symbol;
-                    return (
-                      <button
-                        key={item.symbol}
-                        type="button"
-                        onClick={() => handleSelectStock(item.symbol)}
-                        className={`w-full px-3 py-2 text-left flex items-center justify-between transition-colors cursor-pointer ${
-                          isActive
-                            ? 'bg-[#2962ff]/20 text-[#f0f3fa]'
-                            : 'hover:bg-[#2a2e39] text-[#d1d4dc]'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0 pr-2">
-                          <span className="font-mono font-semibold text-xs text-[#f0f3fa]">
-                            {item.symbol}
-                          </span>
-                          <span className="text-[11px] text-[#787b86] truncate">{item.name}</span>
-                        </div>
-                        <span className="text-[11px] text-[#787b86] whitespace-nowrap shrink-0">
-                          {item.sector}
-                        </span>
-                      </button>
-                    );
-                  })}
+                <div className="max-h-80 overflow-y-auto py-1">
+                  {filteredStocks.length === 0 ? (
+                    <div className="px-3 py-6 text-center text-xs text-[#787b86]">
+                      Eşleşen enstrüman bulunamadı. Özel Yahoo kodu (örn.{' '}
+                      <span className="font-mono text-[#d1d4dc]">PEPE-USD</span>,{' '}
+                      <span className="font-mono text-[#d1d4dc]">KRDMD</span>,{' '}
+                      <span className="font-mono text-[#d1d4dc]">USDSEK=X</span>) yazıp Enter’a
+                      basabilirsiniz.
+                    </div>
+                  ) : (
+                    filteredStocks.map((item) => {
+                      const isActive = item.symbol === symbol;
+                      const mMeta = MARKET_CLASS_META[item.market];
+                      return (
+                        <button
+                          key={item.symbol}
+                          type="button"
+                          onClick={() => handleSelectStock(item.symbol)}
+                          className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-[#2962ff]/20 text-[#f0f3fa]'
+                              : 'hover:bg-[#2a2e39] text-[#d1d4dc]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <SymbolLogo
+                              symbol={item.symbol}
+                              meta={item}
+                              size="md"
+                              ringColor={isActive ? '#1a2744' : '#1e222d'}
+                            />
+                            <span className="font-mono font-semibold text-xs text-[#f0f3fa] w-16 shrink-0">
+                              {item.symbol}
+                            </span>
+                            <span className="text-[11px] text-[#b2b5be] truncate">{item.name}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[10px] text-[#787b86] hidden sm:inline">
+                              {item.sector}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.2 rounded border text-[9px] font-mono ${mMeta.badgeClass}`}
+                            >
+                              {item.exchange}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
                 </div>
               </div>
             )}
@@ -4875,6 +4969,12 @@ export default function App() {
                         {safeActivePaneIndex + 1}
                       </span>
                     )}
+                    <SymbolLogo
+                      symbol={stockMeta.symbol}
+                      meta={stockMeta}
+                      size="sm"
+                      ringColor="#131722"
+                    />
                     <span className="font-semibold text-[#f0f3fa]">{stockMeta.symbol}</span>
                     <span className="text-[#787b86]">·</span>
                     <span className="text-[#b2b5be] hidden sm:inline">{stockMeta.name}</span>
@@ -4893,25 +4993,25 @@ export default function App() {
                     <span>
                       <span className="text-[#787b86] mr-1">A</span>
                       <span className={hudCandleData.isUp ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
-                        {formatTryPrice(hudCandleData.candle.open)}
+                        {formatAssetPrice(hudCandleData.candle.open, stockMeta.decimals)}
                       </span>
                     </span>
                     <span>
                       <span className="text-[#787b86] mr-1">Y</span>
                       <span className={hudCandleData.isUp ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
-                        {formatTryPrice(hudCandleData.candle.high)}
+                        {formatAssetPrice(hudCandleData.candle.high, stockMeta.decimals)}
                       </span>
                     </span>
                     <span>
                       <span className="text-[#787b86] mr-1">D</span>
                       <span className={hudCandleData.isUp ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
-                        {formatTryPrice(hudCandleData.candle.low)}
+                        {formatAssetPrice(hudCandleData.candle.low, stockMeta.decimals)}
                       </span>
                     </span>
                     <span>
                       <span className="text-[#787b86] mr-1">K</span>
                       <span className={hudCandleData.isUp ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
-                        {formatTryPrice(hudCandleData.candle.close)}
+                        {formatAssetPrice(hudCandleData.candle.close, stockMeta.decimals)}
                       </span>
                     </span>
                     <span
@@ -4920,14 +5020,16 @@ export default function App() {
                       }`}
                     >
                       {hudCandleData.change >= 0 ? '+' : ''}
-                      {formatTryPrice(hudCandleData.change)} (
+                      {formatAssetPrice(hudCandleData.change, stockMeta.decimals)} (
                       {hudCandleData.changePct >= 0 ? '+' : ''}
                       {hudCandleData.changePct.toFixed(2)}%)
                     </span>
                     <span className="hidden xl:inline text-[#787b86]">
                       Hacim{' '}
                       <span className="text-[#d1d4dc]">
-                        {formatVolumeCompact(hudCandleData.candle.volume)}
+                        {hudCandleData.candle.volume > 0
+                          ? formatVolumeCompact(hudCandleData.candle.volume)
+                          : '—'}
                       </span>
                     </span>
                   </div>
@@ -4974,7 +5076,9 @@ export default function App() {
                                 className="font-mono tabular-nums text-[10px]"
                                 style={{ color: col }}
                               >
-                                {val !== null && Number.isFinite(val) ? formatTryPrice(val) : '—'}
+                                {val !== null && Number.isFinite(val)
+                                  ? formatAssetPrice(val, stockMeta.decimals)
+                                  : '—'}
                               </span>
                             );
                           })}
@@ -5250,13 +5354,13 @@ export default function App() {
                 ) : (
                   <>
                     <ContextMenuItem
-                      label={`Yatay Çizgi (₺${formatTryPrice(contextMenu.chartPoint.price)})`}
+                      label={`Yatay Çizgi (${stockMeta.currencySymbol}${formatAssetPrice(contextMenu.chartPoint.price, stockMeta.decimals)})`}
                       shortcut="Alt+H"
                       onClick={() => {
                         const hLine: DrawingObject = {
                           id: createUniqueId(),
                           type: DrawingToolType.HORIZONTAL,
-                          price: Math.max(0.01, contextMenu.chartPoint.price),
+                          price: Math.max(0.0001, contextMenu.chartPoint.price),
                           color: DEFAULT_TOOL_COLOR[DrawingToolType.HORIZONTAL],
                           lineWidth: 2,
                           lineStyle: LineStyle.SOLID,

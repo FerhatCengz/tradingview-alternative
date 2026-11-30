@@ -18,14 +18,19 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { CATEGORY_COLORS } from '../constants/market';
+import {
+  CATEGORY_COLORS,
+  DEFAULT_BIST_STOCKS,
+  MARKET_CLASS_META,
+} from '../constants/market';
 import {
   generateSimulatedBistData,
   resolveStockMeta,
   sanitizeBistSymbol,
 } from '../services/marketDataService';
 import { Candle, TimeframeKey, WatchlistCategory, WatchlistEntry } from '../types/chart';
-import { formatTryPrice, formatVolumeCompact } from '../utils/chartGeometry';
+import { formatAssetPrice, formatVolumeCompact } from '../utils/chartGeometry';
+import { SymbolLogo } from './SymbolLogo';
 
 interface WatchlistSidebarProps {
   readonly categories: ReadonlyArray<WatchlistCategory>;
@@ -151,9 +156,20 @@ export function WatchlistSidebar({
   const activeChangePct =
     activePrev && activePrev.close > 0 ? (activeChange / activePrev.close) * 100 : 0;
 
-  const handleAddSymbolSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = sanitizeBistSymbol(newTicker);
+  const tickerSuggestions = useMemo(() => {
+    const q = newTicker.trim().toUpperCase();
+    if (!q) return [];
+    return DEFAULT_BIST_STOCKS.filter(
+      (s) =>
+        s.symbol.includes(q) ||
+        s.name.toUpperCase().includes(q) ||
+        s.exchange.toUpperCase().includes(q) ||
+        (s.aliases?.some((a) => a.toUpperCase().includes(q)) ?? false)
+    ).slice(0, 6);
+  }, [newTicker]);
+
+  const addSymbolAndClose = (rawSym: string) => {
+    const cleaned = sanitizeBistSymbol(rawSym);
     if (cleaned.length >= 2) {
       const destId = categories.some((c) => c.id === targetCategoryId)
         ? targetCategoryId
@@ -164,6 +180,12 @@ export function WatchlistSidebar({
       setNewTicker('');
       setAddingSymbolOpen(false);
     }
+  };
+
+  const handleAddSymbolSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const firstMatch = tickerSuggestions[0]?.symbol;
+    addSymbolAndClose(firstMatch ?? newTicker);
   };
 
   const handleCreateCategorySubmit = (e: React.FormEvent) => {
@@ -217,8 +239,8 @@ export function WatchlistSidebar({
               setTargetCategoryId(activeCategoryId);
               setAddingSymbolOpen((prev) => !prev);
             }}
-            title="İzleme listesine BIST hissesi ekle (Alt+W / ⌥W)"
-            aria-label="Hisse ekle"
+            title="İzleme listesine sembol ekle (Alt+W / ⌥W)"
+            aria-label="Sembol ekle"
             className={`w-6 h-6 rounded flex items-center justify-center transition-colors cursor-pointer ${
               addingSymbolOpen
                 ? 'bg-[#2962ff]/20 text-[#2962ff]'
@@ -297,7 +319,7 @@ export function WatchlistSidebar({
               onKeyDown={(e) => {
                 if (e.key === 'Escape') setAddingSymbolOpen(false);
               }}
-              placeholder="BIST kodu (örn. PGSUS)"
+              placeholder="Sembol ara (BTC, XAUUSD, EURUSD, THYAO)"
               className="flex-1 min-w-0 bg-[#1e222d] border border-[#2a2e39] focus:border-[#2962ff] rounded px-2 py-1 text-xs font-mono uppercase text-[#f0f3fa] placeholder-[#787b86] outline-none"
             />
             <button
@@ -307,6 +329,32 @@ export function WatchlistSidebar({
               Ekle
             </button>
           </div>
+          {tickerSuggestions.length > 0 && (
+            <div className="bg-[#1e222d] border border-[#2a2e39] rounded overflow-hidden divide-y divide-[#2a2e39]/60">
+              {tickerSuggestions.map((item) => {
+                const mMeta = MARKET_CLASS_META[item.market];
+                return (
+                  <button
+                    key={item.symbol}
+                    type="button"
+                    onClick={() => addSymbolAndClose(item.symbol)}
+                    className="w-full px-2 py-1 text-left flex items-center justify-between gap-1.5 hover:bg-[#2a2e39] text-[11px] cursor-pointer"
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <SymbolLogo symbol={item.symbol} meta={item} size="xs" ringColor="#1e222d" />
+                      <span className="font-mono font-semibold text-[#f0f3fa]">{item.symbol}</span>
+                      <span className="text-[10px] text-[#787b86] truncate">{item.name}</span>
+                    </div>
+                    <span
+                      className={`px-1 py-0.2 rounded border text-[9px] font-mono shrink-0 ${mMeta.badgeClass}`}
+                    >
+                      {mMeta.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <div className="flex items-center justify-between gap-1.5">
             <select
               value={targetCategoryId}
@@ -486,7 +534,12 @@ export function WatchlistSidebar({
                                 : 'hover:bg-[#2a2e39]/70 text-[#d1d4dc]'
                             }`}
                           >
-                            <div className="flex items-center gap-1 min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <SymbolLogo
+                                symbol={entry.symbol}
+                                size="sm"
+                                ringColor={isSelected ? '#1a2744' : '#1e222d'}
+                              />
                               <span className="font-mono font-semibold text-[#f0f3fa] truncate">
                                 {entry.symbol}
                               </span>
@@ -520,7 +573,7 @@ export function WatchlistSidebar({
                             </div>
 
                             <span className="font-mono tabular-nums text-right text-[#d1d4dc]">
-                              {formatTryPrice(entry.price)}
+                              {formatAssetPrice(entry.price, resolveStockMeta(entry.symbol).decimals)}
                             </span>
 
                             <span
@@ -586,22 +639,40 @@ export function WatchlistSidebar({
         })}
       </div>
 
-      {/* Seçili Hisse Özet Kartı (TradingView Alt Bilgi Bölümü) */}
+      {/* Seçili Enstrüman Özet Kartı (TradingView Alt Bilgi Bölümü) */}
       {activeLatest && (
         <div className="border-t border-[#2a2e39] p-3 bg-[#181c27] shrink-0">
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="font-mono font-bold text-sm text-[#f0f3fa]">
-              {activeMeta.symbol}
-            </span>
-            <span className="text-[11px] text-[#787b86] truncate">{activeMeta.sector}</span>
+          <div className="flex items-center gap-2.5">
+            <SymbolLogo
+              symbol={activeMeta.symbol}
+              meta={activeMeta}
+              size="lg"
+              ringColor="#181c27"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="font-mono font-bold text-sm text-[#f0f3fa] truncate">
+                    {activeMeta.symbol}
+                  </span>
+                  <span
+                    className={`px-1 py-0.2 rounded border text-[9px] font-mono shrink-0 ${MARKET_CLASS_META[activeMeta.market].badgeClass}`}
+                  >
+                    {activeMeta.exchange}
+                  </span>
+                </div>
+              </div>
+              <p className="text-[11px] text-[#b2b5be] truncate mt-0.5">
+                {activeMeta.name} · <span className="text-[#787b86]">{activeMeta.sector}</span>
+              </p>
+            </div>
           </div>
-          <p className="text-[11px] text-[#b2b5be] truncate mt-0.5">{activeMeta.name}</p>
 
           <div className="flex items-baseline gap-2 mt-2 font-mono tabular-nums">
             <span className="text-lg font-semibold text-[#f0f3fa]">
-              {formatTryPrice(activeLatest.close)}
+              {formatAssetPrice(activeLatest.close, activeMeta.decimals)}
             </span>
-            <span className="text-[11px] text-[#787b86]">TRY</span>
+            <span className="text-[11px] text-[#787b86]">{activeMeta.currency}</span>
           </div>
           <div
             className={`text-xs font-mono tabular-nums font-medium mt-0.5 ${
@@ -609,7 +680,7 @@ export function WatchlistSidebar({
             }`}
           >
             {activeChange >= 0 ? '+' : ''}
-            {formatTryPrice(activeChange)} ({activeChangePct >= 0 ? '+' : ''}
+            {formatAssetPrice(activeChange, activeMeta.decimals)} ({activeChangePct >= 0 ? '+' : ''}
             {activeChangePct.toFixed(2)}%)
           </div>
 
@@ -617,25 +688,25 @@ export function WatchlistSidebar({
             <div>
               <div className="text-[#787b86]">Yüksek</div>
               <div className="font-mono tabular-nums text-[#d1d4dc]">
-                {formatTryPrice(activeLatest.high)}
+                {formatAssetPrice(activeLatest.high, activeMeta.decimals)}
               </div>
             </div>
             <div>
               <div className="text-[#787b86]">Düşük</div>
               <div className="font-mono tabular-nums text-[#d1d4dc]">
-                {formatTryPrice(activeLatest.low)}
+                {formatAssetPrice(activeLatest.low, activeMeta.decimals)}
               </div>
             </div>
             <div>
               <div className="text-[#787b86]">Açılış</div>
               <div className="font-mono tabular-nums text-[#d1d4dc]">
-                {formatTryPrice(activeLatest.open)}
+                {formatAssetPrice(activeLatest.open, activeMeta.decimals)}
               </div>
             </div>
             <div>
               <div className="text-[#787b86]">Hacim</div>
               <div className="font-mono tabular-nums text-[#d1d4dc]">
-                {formatVolumeCompact(activeLatest.volume)}
+                {activeLatest.volume > 0 ? formatVolumeCompact(activeLatest.volume) : '—'}
               </div>
             </div>
           </div>

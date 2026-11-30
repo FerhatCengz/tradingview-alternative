@@ -535,20 +535,41 @@ export function computeNicePriceTicks(
   const ticks: number[] = [];
 
   for (let val = firstTick; val <= maxPrice; val += step) {
-    ticks.push(Number(val.toFixed(4)));
+    ticks.push(Number(val.toFixed(6)));
     if (ticks.length > 24) break;
   }
 
   return ticks;
 }
 
-export function formatTryPrice(price: number): string {
+/**
+ * Her varlık sınıfı (BIST, Kripto, Forex, Emtia, ABD, Endeks) için hassas fiyat biçimlendirici.
+ * Mimar Notu: Explicit ondalık verilmezse fiyat büyüklüğüne göre (Forex 4-5 hane, kripto kuruş 4 hane,
+ * hisse/endeks 2 hane) otomatik hassasiyet seçilir.
+ */
+export function formatAssetPrice(price: number, explicitDecimals?: number): string {
   if (!Number.isFinite(price)) return '0,00';
-  const decimals = price >= 100 ? 2 : price >= 10 ? 2 : 3;
+  const abs = Math.abs(price);
+  const decimals =
+    typeof explicitDecimals === 'number'
+      ? Math.max(0, Math.min(6, explicitDecimals))
+      : abs >= 100
+        ? 2
+        : abs >= 10
+          ? 2
+          : abs >= 2
+            ? 3
+            : abs >= 0.05
+              ? 4
+              : 5;
   return price.toLocaleString('tr-TR', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   });
+}
+
+export function formatTryPrice(price: number, explicitDecimals?: number): string {
+  return formatAssetPrice(price, explicitDecimals);
 }
 
 export function formatVolumeCompact(volume: number): string {

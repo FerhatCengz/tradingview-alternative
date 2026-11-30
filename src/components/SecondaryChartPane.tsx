@@ -21,6 +21,8 @@ import {
 import {
   CHART_LIMITS,
   DEFAULT_BIST_STOCKS,
+  MARKET_CLASS_META,
+  MARKET_CLASS_ORDER,
   TIMEFRAME_ORDER,
   TIMEFRAME_SPECS,
 } from '../constants/market';
@@ -34,6 +36,7 @@ import {
   Candle,
   ChartPaneConfig,
   CrosshairState,
+  MarketAssetClass,
   SyncedTimeRange,
   TimeframeKey,
   ViewportState,
@@ -43,7 +46,7 @@ import {
   clampRightOffset,
   computeChartLayout,
   computeVisiblePriceRange,
-  formatTryPrice,
+  formatAssetPrice,
   indexToTimestamp,
   indexToX,
   priceToY,
@@ -54,6 +57,7 @@ import {
 } from '../utils/chartGeometry';
 import { computeAllIndicators } from '../utils/indicators';
 import { loadDrawingsForSymbol } from '../utils/storageService';
+import { SymbolLogo } from './SymbolLogo';
 
 export interface SecondaryChartPaneProps {
   readonly paneIndex: number;
@@ -154,6 +158,7 @@ export function SecondaryChartPane({
   const [cursorStyle, setCursorStyle] = useState<string>('crosshair');
   const [symbolMenuOpen, setSymbolMenuOpen] = useState<boolean>(false);
   const [symbolQuery, setSymbolQuery] = useState<string>('');
+  const [marketTab, setMarketTab] = useState<'ALL' | MarketAssetClass>('ALL');
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({
     width: 480,
     height: 320,
@@ -164,14 +169,19 @@ export function SecondaryChartPane({
 
   const filteredStocks = useMemo(() => {
     const q = symbolQuery.trim().toUpperCase();
-    if (!q) return DEFAULT_BIST_STOCKS;
-    return DEFAULT_BIST_STOCKS.filter(
-      (s) =>
+    return DEFAULT_BIST_STOCKS.filter((s) => {
+      if (marketTab !== 'ALL' && s.market !== marketTab) return false;
+      if (!q) return true;
+      return (
         s.symbol.includes(q) ||
+        s.yahooSymbol.toUpperCase().includes(q) ||
         s.name.toUpperCase().includes(q) ||
-        s.sector.toUpperCase().includes(q)
-    );
-  }, [symbolQuery]);
+        s.sector.toUpperCase().includes(q) ||
+        s.exchange.toUpperCase().includes(q) ||
+        (s.aliases?.some((a) => a.toUpperCase().includes(q)) ?? false)
+      );
+    });
+  }, [symbolQuery, marketTab]);
 
   // Panel içi sembol arama açılır menüsü dış tıklama & odak yönetimi
   useEffect(() => {
@@ -377,6 +387,8 @@ export function SecondaryChartPane({
         drawingsVisible,
         crosshair: effectiveCrosshair,
         magnetSnap: null,
+        priceDecimals: stockMeta.decimals,
+        currencySymbol: stockMeta.currencySymbol,
       });
       ctx.restore();
     });
@@ -393,6 +405,8 @@ export function SecondaryChartPane({
     indicatorSeries,
     layout,
     projectedDrawings,
+    stockMeta.currencySymbol,
+    stockMeta.decimals,
     viewport,
   ]);
 
@@ -720,16 +734,20 @@ export function SecondaryChartPane({
           <button
             type="button"
             onClick={() => setSymbolMenuOpen((prev) => !prev)}
-            title="Bu panelin hissesini değiştir"
-            className="flex items-center gap-1 h-5 px-1.5 rounded-sm bg-[#1e222d]/90 hover:bg-[#2a2e39] border border-[#2a2e39] text-[#f0f3fa] font-semibold transition-colors cursor-pointer"
+            title="Bu panelin sembolünü değiştir"
+            className="flex items-center gap-1.5 h-5 px-1.5 rounded-sm bg-[#1e222d]/90 hover:bg-[#2a2e39] border border-[#2a2e39] text-[#f0f3fa] font-semibold transition-colors cursor-pointer"
           >
+            <SymbolLogo symbol={stockMeta.symbol} meta={stockMeta} size="xs" ringColor="#1e222d" />
             <span>{stockMeta.symbol}</span>
+            <span className="text-[9px] font-mono text-[#787b86] hidden sm:inline">
+              {stockMeta.exchange}
+            </span>
             <ChevronDown className="w-2.5 h-2.5 text-[#787b86]" />
           </button>
 
           {symbolMenuOpen && (
-            <div className="absolute left-0 top-6 w-52 bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl overflow-hidden z-40">
-              <div className="p-1.5 border-b border-[#2a2e39] flex items-center gap-1.5">
+            <div className="absolute left-0 top-6 w-72 bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl overflow-hidden z-40">
+              <div className="p-1.5 border-b border-[#2a2e39] flex items-center gap-1.5 bg-[#131722]">
                 <Search className="w-3 h-3 text-[#787b86] shrink-0" />
                 <input
                   ref={symbolInputRef}
@@ -743,34 +761,78 @@ export function SecondaryChartPane({
                       if (first.trim().length >= 2) handleSelectInlineStock(first);
                     }
                   }}
-                  placeholder="BIST hisse ara (örn. THYAO)"
+                  placeholder="Ara: BTC, ALTIN, EURUSD, THYAO, AAPL..."
                   className="w-full bg-transparent text-[11px] text-[#f0f3fa] placeholder-[#787b86] outline-none"
                 />
               </div>
-              <div className="max-h-48 overflow-y-auto py-1">
-                {filteredStocks.map((st) => (
-                  <button
-                    key={st.symbol}
-                    type="button"
-                    onClick={() => handleSelectInlineStock(st.symbol)}
-                    className={`w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-left text-[11px] transition-colors cursor-pointer ${
-                      st.symbol === config.symbol
-                        ? 'bg-[#2962ff]/20 text-[#60a5fa]'
-                        : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
-                    }`}
-                  >
-                    <span className="font-mono font-semibold">{st.symbol}</span>
-                    <span className="text-[10px] text-[#787b86] truncate">{st.name}</span>
-                  </button>
-                ))}
+              <div className="flex items-center gap-0.5 px-1.5 py-1 border-b border-[#2a2e39] bg-[#181c27] overflow-x-auto">
+                <button
+                  type="button"
+                  onClick={() => setMarketTab('ALL')}
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium whitespace-nowrap cursor-pointer ${
+                    marketTab === 'ALL'
+                      ? 'bg-[#2962ff] text-white'
+                      : 'text-[#787b86] hover:text-[#f0f3fa] hover:bg-[#2a2e39]'
+                  }`}
+                >
+                  Tümü
+                </button>
+                {MARKET_CLASS_ORDER.map((mKey) => {
+                  const mMeta = MARKET_CLASS_META[mKey];
+                  const active = marketTab === mKey;
+                  return (
+                    <button
+                      key={mKey}
+                      type="button"
+                      onClick={() => setMarketTab(mKey)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-medium whitespace-nowrap cursor-pointer ${
+                        active
+                          ? 'bg-[#2962ff] text-white'
+                          : 'text-[#787b86] hover:text-[#f0f3fa] hover:bg-[#2a2e39]'
+                      }`}
+                    >
+                      {mMeta.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="max-h-56 overflow-y-auto py-1">
+                {filteredStocks.map((st) => {
+                  const mMeta = MARKET_CLASS_META[st.market];
+                  return (
+                    <button
+                      key={st.symbol}
+                      type="button"
+                      onClick={() => handleSelectInlineStock(st.symbol)}
+                      className={`w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-left text-[11px] transition-colors cursor-pointer ${
+                        st.symbol === config.symbol
+                          ? 'bg-[#2962ff]/20 text-[#60a5fa]'
+                          : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <SymbolLogo symbol={st.symbol} meta={st} size="sm" ringColor="#1e222d" />
+                        <span className="font-mono font-semibold shrink-0">{st.symbol}</span>
+                        <span className="text-[10px] text-[#787b86] truncate">{st.name}</span>
+                      </div>
+                      <span
+                        className={`px-1 py-0.2 rounded border text-[9px] font-mono shrink-0 ${mMeta.badgeClass}`}
+                      >
+                        {st.exchange}
+                      </span>
+                    </button>
+                  );
+                })}
                 {symbolQuery.trim().length >= 2 &&
-                  !filteredStocks.some((s) => s.symbol === symbolQuery.trim().toUpperCase()) && (
+                  !filteredStocks.some(
+                    (s) => s.symbol === sanitizeBistSymbol(symbolQuery)
+                  ) && (
                     <button
                       type="button"
                       onClick={() => handleSelectInlineStock(symbolQuery)}
                       className="w-full px-2.5 py-1.5 text-left text-[11px] text-[#60a5fa] hover:bg-[#2a2e39] cursor-pointer"
                     >
-                      + “{symbolQuery.trim().toUpperCase()}” yükle
+                      + “{sanitizeBistSymbol(symbolQuery)}” yükle
                     </button>
                   )}
               </div>
@@ -808,23 +870,23 @@ export function SecondaryChartPane({
             <span className="hidden xl:inline text-[#787b86]">
               A{' '}
               <span className={hudData.isUp ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
-                {formatTryPrice(hudData.candle.open)}
+                {formatAssetPrice(hudData.candle.open, stockMeta.decimals)}
               </span>
             </span>
             <span className="hidden xl:inline text-[#787b86]">
               Y{' '}
               <span className={hudData.isUp ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
-                {formatTryPrice(hudData.candle.high)}
+                {formatAssetPrice(hudData.candle.high, stockMeta.decimals)}
               </span>
             </span>
             <span className="hidden xl:inline text-[#787b86]">
               D{' '}
               <span className={hudData.isUp ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
-                {formatTryPrice(hudData.candle.low)}
+                {formatAssetPrice(hudData.candle.low, stockMeta.decimals)}
               </span>
             </span>
             <span className={hudData.isUp ? 'text-[#26a69a] font-medium' : 'text-[#ef5350] font-medium'}>
-              {formatTryPrice(hudData.candle.close)}
+              {formatAssetPrice(hudData.candle.close, stockMeta.decimals)}
             </span>
             <span className={hudData.change >= 0 ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
               {hudData.change >= 0 ? '+' : ''}

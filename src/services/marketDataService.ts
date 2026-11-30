@@ -15,6 +15,7 @@ import {
 import {
   Candle,
   DataSourceMode,
+  MarketAssetClass,
   MarketFetchResult,
   StockMeta,
   TimeframeKey,
@@ -69,38 +70,163 @@ const CORS_PROXIES: ReadonlyArray<{
   },
 ];
 
-/**
- * Kullanıcıdan gelen BIST hisse kodunu temizler ve güvenli formata getirir.
- * Mimar Notu: URL enjeksiyonu veya bozuk sembollerin API isteğini kırmasını önler.
- */
-export function sanitizeBistSymbol(rawInput: string): string {
-  const cleaned = rawInput
-    .trim()
-    .toUpperCase()
-    .replace(/\.IS$/i, '')
-    .replace(/[^A-Z0-9]/g, '')
-    .slice(0, 10);
+/** Hızlı O(1) sembol, Yahoo kodu ve Türkçe/İngilizce takma ad arama haritası */
+const INSTRUMENT_LOOKUP: ReadonlyMap<string, StockMeta> = (() => {
+  const map = new Map<string, StockMeta>();
+  for (const item of DEFAULT_BIST_STOCKS) {
+    map.set(item.symbol.toUpperCase(), item);
+    map.set(item.yahooSymbol.toUpperCase(), item);
+    if (item.yahooSymbol.toUpperCase().endsWith('.IS')) {
+      map.set(item.yahooSymbol.toUpperCase().slice(0, -3), item);
+    }
+    if (item.aliases) {
+      for (const alias of item.aliases) {
+        const key = alias.trim().toUpperCase();
+        if (key && !map.has(key)) {
+          map.set(key, item);
+        }
+        const compact = key.replace(/[\s/]/g, '');
+        if (compact && !map.has(compact)) {
+          map.set(compact, item);
+        }
+      }
+    }
+  }
+  return map;
+})();
 
-  return cleaned || 'THYAO';
+/**
+ * Kullanıcıdan gelen piyasa sembolünü temizler ve bilinen bir katalog
+ * enstrümanıysa (veya takma adıysa, örn. ALTIN -> XAUUSD, BTC -> BTCUSDT)
+ * kanonik koda dönüştürür.
+ * Mimar Notu: Çoklu piyasa kodlarındaki `-`, `=`, `.`, `^` karakterlerine izin verirken
+ * tehlikeli karakterleri ve uzun dizileri kesin olarak keser.
+ */
+export function sanitizeMarketSymbol(rawInput: string): string {
+  const trimmed = rawInput.trim().toUpperCase();
+  if (!trimmed) return 'THYAO';
+
+  const directMatch = INSTRUMENT_LOOKUP.get(trimmed);
+  if (directMatch) return directMatch.symbol;
+
+  const compact = trimmed.replace(/[\s/]/g, '');
+  const compactMatch = INSTRUMENT_LOOKUP.get(compact);
+  if (compactMatch) return compactMatch.symbol;
+
+  const strippedIs = compact.replace(/\.IS$/i, '');
+  const strippedMatch = INSTRUMENT_LOOKUP.get(strippedIs);
+  if (strippedMatch) return strippedMatch.symbol;
+
+  const cleaned = compact.replace(/[^A-Z0-9.^=-]/g, '').slice(0, 16);
+  if (!cleaned || cleaned.includes('..')) {
+    return 'THYAO';
+  }
+  return cleaned;
 }
 
+/** Geriye dönük uyumluluk için dışa aktarılan takma ad */
+export const sanitizeBistSymbol = sanitizeMarketSymbol;
+
 /**
- * Verilen sembol için tanımlı hisse meta verisini döner; listede yoksa
- * sembolden deterministik ve tutarlı bir profil oluşturur.
+ * Verilen sembol için tanımlı çoklu piyasa meta verisini döner; katalogda yoksa
+ * Yahoo sonekine (-USD, =X, =F, ^, .IS) göre piyasa sınıfını ve hassasiyetini akıllıca çıkarır.
  */
 export function resolveStockMeta(symbol: string): StockMeta {
-  const clean = sanitizeBistSymbol(symbol);
-  const found = DEFAULT_BIST_STOCKS.find((s) => s.symbol === clean);
+  const clean = sanitizeMarketSymbol(symbol);
+  const found = INSTRUMENT_LOOKUP.get(clean);
   if (found) {
     return found;
   }
 
   const seed = hashString(clean);
-  const priceBand = 18 + (seed % 260) + ((seed % 97) / 100);
+
+  // Kripto soneki (örn. PEPE-USD, SUI-USD veya SUIUSDT)
+  if (clean.endsWith('-USD') || (clean.endsWith('USDT') && clean.length >= 6)) {
+    const baseCoin = clean.endsWith('-USD') ? clean.slice(0, -4) : clean.slice(0, -4);
+    return {
+      symbol: clean,
+      yahooSymbol: clean.endsWith('-USD') ? clean : `${baseCoin}-USD`,
+      name: `${baseCoin} / US Dollar`,
+      sector: 'Kripto Para',
+      market: MarketAssetClass.CRYPTO,
+      exchange: 'CRYPTO',
+      currency: 'USD',
+      currencySymbol: '$',
+      decimals: 4,
+      basePrice: Number((1.2 + (seed % 180) + (seed % 97) / 100).toFixed(4)),
+      dailyVolatility: 0.048,
+      avgVolume: 250_000_000 + (seed % 600_000_000),
+    };
+  }
+
+  // Forex soneki (=X)
+  if (clean.endsWith('=X')) {
+    const pair = clean.slice(0, -2);
+    return {
+      symbol: clean,
+      yahooSymbol: clean,
+      name: `${pair} Paritesi`,
+      sector: 'Forex & Döviz',
+      market: MarketAssetClass.FOREX,
+      exchange: 'FOREX',
+      currency: 'FX',
+      currencySymbol: '',
+      decimals: 4,
+      basePrice: Number((0.85 + ((seed % 120) / 100)).toFixed(4)),
+      dailyVolatility: 0.006,
+      avgVolume: 750_000,
+    };
+  }
+
+  // Emtia vadeli soneki (=F)
+  if (clean.endsWith('=F')) {
+    return {
+      symbol: clean,
+      yahooSymbol: clean,
+      name: `${clean} Vadeli Emtia`,
+      sector: 'Emtia',
+      market: MarketAssetClass.COMMODITY,
+      exchange: 'FUTURES',
+      currency: 'USD',
+      currencySymbol: '$',
+      decimals: 2,
+      basePrice: Number((65 + (seed % 400)).toFixed(2)),
+      dailyVolatility: 0.018,
+      avgVolume: 85_000,
+    };
+  }
+
+  // Küresel endeks öneki (^)
+  if (clean.startsWith('^')) {
+    return {
+      symbol: clean,
+      yahooSymbol: clean,
+      name: `${clean} Endeksi`,
+      sector: 'Küresel Endeks',
+      market: MarketAssetClass.INDEX,
+      exchange: 'INDEX',
+      currency: 'PUAN',
+      currencySymbol: '',
+      decimals: 2,
+      basePrice: Number((3500 + (seed % 12000)).toFixed(2)),
+      dailyVolatility: 0.012,
+      avgVolume: 400_000_000,
+    };
+  }
+
+  // Varsayılan özel BIST hissesi (örn. KRDMD, VESTL, TAVHL, EKGYO)
+  const bareBist = clean.replace(/\.IS$/i, '');
+  const priceBand = 18 + (seed % 260) + (seed % 97) / 100;
   return {
-    symbol: clean,
-    name: `${clean} (Borsa İstanbul)`,
+    symbol: bareBist,
+    yahooSymbol: `${bareBist}.IS`,
+    name: `${bareBist} (Borsa İstanbul)`,
     sector: 'BIST',
+    market: MarketAssetClass.BIST,
+    exchange: 'BIST',
+    currency: 'TRY',
+    currencySymbol: '₺',
+    decimals: 2,
     basePrice: Number(priceBand.toFixed(2)),
     dailyVolatility: 0.024,
     avgVolume: 8_500_000 + (seed % 25_000_000),
@@ -118,7 +244,7 @@ function hashString(input: string): number {
 
 /**
  * Deterministik sözde rastgele sayı üreteci (Mulberry32).
- * Mimar Notu: Aynı hisse + zaman dilimi seçildiğinde tutarlı grafik üretir,
+ * Mimar Notu: Aynı sembol + zaman dilimi seçildiğinde tutarlı grafik üretir,
  * sayfa yenilendiğinde kullanıcının çizdiği trend/destek çizgileri fiyatla uyumlu kalır.
  */
 function createSeededRandom(seed: number): () => number {
@@ -141,17 +267,22 @@ function nextGaussian(rand: () => number): number {
 }
 
 /**
- * BIST fiyat adım (tick size) kurallarına yaklaşık uyumlu yuvarlama.
+ * Enstrümanın piyasa sınıfına ve ondalık hassasiyetine uygun fiyat yuvarlaması.
+ * Mimar Notu: BIST hisseleri TL adım kurallarına, Forex/Kripto/Emtia kendi ondalık basamaklarına uyar.
  */
-function roundBistPrice(price: number): number {
-  if (price >= 100) return Math.round(price * 4) / 4; // 0.25 TL adımı
-  if (price >= 50) return Math.round(price * 10) / 10; // 0.10 TL adımı
-  if (price >= 20) return Math.round(price * 50) / 50; // 0.02 TL adımı
-  return Math.round(price * 100) / 100; // 0.01 TL adımı
+function roundPriceForAsset(price: number, meta: StockMeta): number {
+  if (meta.market === MarketAssetClass.BIST) {
+    if (price >= 100) return Math.round(price * 4) / 4;
+    if (price >= 50) return Math.round(price * 10) / 10;
+    if (price >= 20) return Math.round(price * 50) / 50;
+    return Math.round(price * 100) / 100;
+  }
+  const factor = Math.pow(10, meta.decimals);
+  return Math.round(price * factor) / factor;
 }
 
 /**
- * Gerçekçi BIST OHLCV verisi üretir (trend rejimleri, fitiller ve hacim patlamalarıyla).
+ * Gerçekçi çoklu piyasa OHLCV verisi üretir (canlı veri kesintisi veya izleme listesi önizlemesi için).
  */
 export function generateSimulatedBistData(
   symbol: string,
@@ -160,7 +291,7 @@ export function generateSimulatedBistData(
   const meta = resolveStockMeta(symbol);
   const spec = TIMEFRAME_SPECS[timeframe];
   const count = spec.defaultCandleCount;
-  const seed = hashString(`${meta.symbol}_${timeframe}_BIST_V1`);
+  const seed = hashString(`${meta.symbol}_${timeframe}_MARKET_V1`);
   const rand = createSeededRandom(seed);
 
   // Zaman dilimine göre volatilite ölçekleme (kare kök zaman yasası)
@@ -171,15 +302,13 @@ export function generateSimulatedBistData(
   // Son mumun güncel fiyata yakın bitmesi için önce ham getirileri üretip sonra ölçekliyoruz
   const closes: number[] = new Array(count);
   let regimeDrift = (rand() - 0.45) * barVolatility * 0.45;
-  let price = meta.basePrice * (0.82 + rand() * 0.24);
+  let price = meta.basePrice * (0.86 + rand() * 0.22);
 
   for (let i = 0; i < count; i++) {
-    // Her ~25-45 mumda bir piyasa rejimi (yükseliş, düşüş, yatay akümülasyon) değişir
     if (i % 32 === 0 || rand() < 0.03) {
       regimeDrift = (rand() - 0.48) * barVolatility * 0.55;
     }
 
-    // Ortalamaya hafif dönüş (mean reversion) ile fiyatın uçuk seviyelere kaçmasını engelle
     const meanPull = ((meta.basePrice - price) / meta.basePrice) * 0.015;
     const shock = nextGaussian(rand) * barVolatility;
     const pctChange = Math.max(-0.095, Math.min(0.095, regimeDrift + meanPull + shock));
@@ -188,21 +317,20 @@ export function generateSimulatedBistData(
     closes[i] = price;
   }
 
-  // Son kapanış fiyatını hissenin bilinen fiyat bandına nazikçe hizala
   const finalScale = meta.basePrice / closes[count - 1];
   const candles: Candle[] = [];
 
-  // BIST işlem saatlerine hizalı son zaman damgası
   const nowSec = Math.floor(Date.now() / 1000);
   const alignedEnd = nowSec - (nowSec % spec.stepSeconds);
+  const minFloor = Math.max(1 / Math.pow(10, meta.decimals), meta.basePrice * 0.05);
 
-  let prevClose = roundBistPrice(closes[0] * finalScale);
+  let prevClose = roundPriceForAsset(closes[0] * finalScale, meta);
 
   for (let i = 0; i < count; i++) {
-    const close = roundBistPrice(closes[i] * finalScale);
-    // BIST açılış gap simülasyonu (küçük %0.3'lük boşluklar)
-    const gap = i === 0 ? 0 : nextGaussian(rand) * barVolatility * 0.16 * prevClose;
-    const open = roundBistPrice(Math.max(0.05, prevClose + gap));
+    const close = roundPriceForAsset(closes[i] * finalScale, meta);
+    const gapFactor = meta.market === MarketAssetClass.CRYPTO ? 0.02 : 0.16;
+    const gap = i === 0 ? 0 : nextGaussian(rand) * barVolatility * gapFactor * prevClose;
+    const open = roundPriceForAsset(Math.max(minFloor, prevClose + gap), meta);
 
     const bodyTop = Math.max(open, close);
     const bodyBottom = Math.min(open, close);
@@ -211,13 +339,15 @@ export function generateSimulatedBistData(
     const upperWick = Math.abs(nextGaussian(rand)) * bodyRange * 0.55;
     const lowerWick = Math.abs(nextGaussian(rand)) * bodyRange * 0.55;
 
-    const high = roundBistPrice(bodyTop + upperWick);
-    const low = roundBistPrice(Math.max(0.05, bodyBottom - lowerWick));
+    const high = roundPriceForAsset(bodyTop + upperWick, meta);
+    const low = roundPriceForAsset(Math.max(minFloor, bodyBottom - lowerWick), meta);
 
-    // Büyük fiyat hareketlerinde işlem hacmi doğal olarak artar
-    const moveIntensity = Math.abs(close - open) / Math.max(open * barVolatility, 0.001);
+    const moveIntensity = Math.abs(close - open) / Math.max(open * barVolatility, 1e-6);
     const volumeScale = (spec.stepSeconds / dailySeconds) * (0.55 + rand() * 0.75 + moveIntensity * 0.55);
-    const volume = Math.max(10_000, Math.round(meta.avgVolume * Math.max(volumeScale, 0.08)));
+    const volume =
+      meta.avgVolume > 0
+        ? Math.max(100, Math.round(meta.avgVolume * Math.max(volumeScale, 0.08)))
+        : 0;
 
     const time = alignedEnd - (count - 1 - i) * spec.stepSeconds;
     candles.push({ time, open, high, low, close, volume });
@@ -354,21 +484,24 @@ async function fetchWithTimeout(url: string, timeoutMs: number): Promise<Respons
 }
 
 /**
- * Seçilen BIST hissesi ve zaman dilimi için canlı piyasa verisini çekmeye çalışır;
- * CORS/ağ hatası durumunda anında gerçekçi simülasyon moduna düşer.
+ * Seçilen piyasa enstrümanı (BIST, Kripto, Forex, Emtia, ABD Hisse, Endeks) ve
+ * zaman dilimi için canlı Yahoo Finance verisini çeker; ağ/erişim hatasında
+ * enstrümanın kendi fiyat bandına uygun simülasyon moduna geçer.
  */
 export async function fetchBistMarketData(
   rawSymbol: string,
   timeframe: TimeframeKey
 ): Promise<MarketFetchResult> {
-  const symbol = sanitizeBistSymbol(rawSymbol);
+  const meta = resolveStockMeta(rawSymbol);
+  const symbol = meta.symbol;
+  const yahooTicker = meta.yahooSymbol;
   const spec = TIMEFRAME_SPECS[timeframe];
-  const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}.IS?interval=${spec.yahooInterval}&range=${spec.yahooRange}`;
+  const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooTicker)}?interval=${spec.yahooInterval}&range=${spec.yahooRange}`;
 
-  const serverProxyUrl = `/api/market/chart?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(spec.yahooInterval)}&range=${encodeURIComponent(spec.yahooRange)}`;
+  const serverProxyUrl = `/api/market/chart?ticker=${encodeURIComponent(yahooTicker)}&interval=${encodeURIComponent(spec.yahooInterval)}&range=${encodeURIComponent(spec.yahooRange)}`;
 
   console.info(
-    `[PİYASA_VERİSİ] ${symbol}.IS (${spec.label}) için canlı Yahoo Finance verisi isteniyor...`
+    `[PİYASA_VERİSİ] ${symbol} (${yahooTicker} · ${meta.exchange} · ${spec.label}) için canlı Yahoo Finance verisi isteniyor...`
   );
 
   // 1. Öncelik: Kendi Express sunucu vekilimiz (CORS kesintisi yok, 30sn önbellekli, yüksek hız)
@@ -378,7 +511,7 @@ export async function fetchBistMarketData(
       const rawJson: unknown = await response.json();
       const candles = parseYahooChartResponse(rawJson, spec.aggregateFactor);
       console.info(
-        `[BAŞARILI] ${symbol}.IS canlı verisi yerel sunucu üzerinden yüklendi (${candles.length} mum).`
+        `[BAŞARILI] ${symbol} (${yahooTicker}) canlı verisi yerel sunucu üzerinden yüklendi (${candles.length} mum).`
       );
       return {
         symbol,
@@ -389,7 +522,7 @@ export async function fetchBistMarketData(
       };
     }
     console.warn(
-      `[UYARI] Yerel piyasa sunucusu HTTP ${response.status} döndü. Yedek CORS vekillerine geçiliyor.`
+      `[UYARI] Yerel piyasa sunucusu ${yahooTicker} için HTTP ${response.status} döndü. Yedek CORS vekillerine geçiliyor.`
     );
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'Bilinmeyen ağ hatası';
@@ -414,7 +547,7 @@ export async function fetchBistMarketData(
       const candles = parseYahooChartResponse(unwrapped, spec.aggregateFactor);
 
       console.info(
-        `[BAŞARILI] ${symbol}.IS canlı verisi ${proxy.name} üzerinden yüklendi (${candles.length} mum).`
+        `[BAŞARILI] ${symbol} (${yahooTicker}) canlı verisi ${proxy.name} üzerinden yüklendi (${candles.length} mum).`
       );
 
       return {
@@ -427,14 +560,14 @@ export async function fetchBistMarketData(
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Bilinmeyen ağ hatası';
       console.warn(
-        `[UYARI] ${proxy.name} üzerinden ${symbol}.IS verisi alınamadı: ${reason}`
+        `[UYARI] ${proxy.name} üzerinden ${yahooTicker} verisi alınamadı: ${reason}`
       );
     }
   }
 
   // Tüm canlı proxy kaynakları başarısız olursa sistem kesinlikle çökmez; simülasyon devreye girer.
   console.warn(
-    `[SİMÜLASYON_MODU] Canlı piyasa verisine erişilemedi (CORS/Ağ kısıtlaması). ${symbol} için gerçekçi simülasyon verisi üretiliyor.`
+    `[SİMÜLASYON_MODU] Canlı piyasa verisine erişilemedi (CORS/Ağ kısıtlaması). ${symbol} (${yahooTicker}) için gerçekçi simülasyon verisi üretiliyor.`
   );
 
   const simulatedCandles = generateSimulatedBistData(symbol, timeframe);
@@ -444,6 +577,6 @@ export async function fetchBistMarketData(
     source: DataSourceMode.SIMULATION,
     fetchedAt: Date.now(),
     warningMessage:
-      'CORS veya ağ kısıtlaması nedeniyle canlı Yahoo Finance verisine ulaşılamadı; gerçekçi simülasyon aktif.',
+      'Ağ kısıtlaması nedeniyle canlı Yahoo Finance verisine ulaşılamadı; gerçekçi simülasyon aktif.',
   };
 }
