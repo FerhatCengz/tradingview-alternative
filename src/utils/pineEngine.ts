@@ -50,7 +50,7 @@ const CHART_FG_HEX = '#d1d4dc';
 
 const NAMED_PINE_COLORS: Readonly<Record<string, string>> = {
   aqua: '#00bcd4',
-  black: '#131722',
+  black: '#000000',
   blue: '#2962ff',
   fuchsia: '#e040fb',
   gray: '#787b86',
@@ -80,6 +80,17 @@ const PLOT_STYLE_MAP: Readonly<Record<string, PinePlotStyle>> = {
   style_cross: 'cross',
   style_area: 'area',
   style_areabr: 'area',
+  // Pine v1–v3 çıplak (prefix'siz) plot stil sabitleri
+  line: 'line',
+  linebr: 'line',
+  stepline: 'stepline',
+  steplinebr: 'stepline',
+  histogram: 'histogram',
+  columns: 'columns',
+  circles: 'circles',
+  cross: 'cross',
+  area: 'area',
+  areabr: 'area',
 };
 
 const LINE_STYLE_MAP: Readonly<Record<string, PineHlineStyle>> = {
@@ -89,7 +100,53 @@ const LINE_STYLE_MAP: Readonly<Record<string, PineHlineStyle>> = {
   style_arrow_left: 'solid',
   style_arrow_right: 'solid',
   style_arrow_both: 'solid',
+  solid: 'solid',
+  dashed: 'dashed',
+  dotted: 'dotted',
 };
+
+/** Pine v1–v4 input(..., type=bool/integer/...) ve çıplak stil sabitleri için güvenli sözlük */
+const LEGACY_BARE_CONSTANTS = new Set([
+  'bool',
+  'integer',
+  'int',
+  'float',
+  'string',
+  'source',
+  'resolution',
+  'session',
+  'symbol',
+  'color',
+  'line',
+  'linebr',
+  'stepline',
+  'steplinebr',
+  'histogram',
+  'columns',
+  'circles',
+  'cross',
+  'area',
+  'areabr',
+  'solid',
+  'dashed',
+  'dotted',
+  'abovebar',
+  'belowbar',
+  'top',
+  'bottom',
+  'absolute',
+  'triangleup',
+  'triangledown',
+  'circle',
+  'xcross',
+  'arrowup',
+  'arrowdown',
+  'labelup',
+  'labeldown',
+  'diamond',
+  'flag',
+  'square',
+]);
 
 const SHAPE_STYLE_MAP: Readonly<Record<string, PineShapeStyle>> = {
   triangleup: 'triangleup',
@@ -1744,6 +1801,10 @@ export function executePineScript(
         if (builtinSeriesMap[nm]) return builtinSeriesMap[nm][currentBar];
         const found = getVarInScope(scope, nm);
         if (found.found) return found.val;
+        // Pine v1–v4 geriye dönük uyumluluk: çıplak renkler (lime, red, maroon...) ve stil/tip sabitleri (bool, histogram, cross...)
+        const lowerNm = nm.toLowerCase();
+        if (NAMED_PINE_COLORS[lowerNm]) return NAMED_PINE_COLORS[lowerNm];
+        if (LEGACY_BARE_CONSTANTS.has(lowerNm)) return lowerNm;
         throw new PineRuntimeError(node.line, `Tanımlanmamış değişken veya seri: "${nm}".`);
       }
       case 'member': {
@@ -2376,7 +2437,7 @@ export function executePineScript(
       return `rgba(${r}, ${g}, ${b}, ${alpha})`;
     }
 
-    // 10) Yardımcı na / nz / fixnan
+    // 10) Yardımcı na / nz / fixnan / iff (Pine v1–v4 koşullu operatör fonksiyonu)
     if (path === 'na') {
       return isNaVal(args.positional[0]);
     }
@@ -2384,6 +2445,10 @@ export function executePineScript(
       const src = args.positional[0];
       const repl = args.positional[1] !== undefined ? args.positional[1] : 0;
       return isNaVal(src) ? repl : src;
+    }
+    if (path === 'iff') {
+      const cond = asBool(getArg(args, 0, 'condition'));
+      return cond ? (getArg(args, 1, 'then') ?? null) : (getArg(args, 2, '_else', 'else') ?? null);
     }
     if (path === 'fixnan') {
       const st = getTaState(callId);
@@ -3170,6 +3235,36 @@ export function executePineScript(
         const span = hh - ll;
         return span > 0 ? ((c - ll) / span) * 100 : 50;
       }
+      case 'linreg': {
+        // Mimar Notu: TradingView resmi ta.linreg(source, length, offset) doğrusal regresyon eğrisi.
+        // linreg = intercept + slope * (length - 1 - offset)
+        const st = getTaState(callId);
+        const v = asNumber(getArg(args, 0, 'source'));
+        const len = Math.max(1, Math.round(asNumber(getArg(args, 1, 'length')) ?? 14));
+        const offset = Math.round(asNumber(getArg(args, 2, 'offset')) ?? 0);
+        st.srcBuf.push(v);
+        if (st.srcBuf.length < len) return null;
+        let sumY = 0;
+        for (let k = 0; k < len; k++) {
+          const item = st.srcBuf[st.srcBuf.length - len + k];
+          if (item === null) return null;
+          sumY += item;
+        }
+        if (len === 1) return sumY;
+        const meanX = (len - 1) / 2;
+        const meanY = sumY / len;
+        let sumXX = 0;
+        let sumXY = 0;
+        for (let x = 0; x < len; x++) {
+          const dx = x - meanX;
+          const y = st.srcBuf[st.srcBuf.length - len + x] as number;
+          sumXX += dx * dx;
+          sumXY += dx * (y - meanY);
+        }
+        const slope = sumXX > 0 ? sumXY / sumXX : 0;
+        const intercept = meanY - slope * meanX;
+        return intercept + slope * (len - 1 - offset);
+      }
     }
 
     // 14) Grafik Çizim Çağrıları: plot / hline / fill / plotshape / bgcolor / strategy.*
@@ -3200,7 +3295,7 @@ export function executePineScript(
       }
       rec.values[currentBar] = val;
       rec.colors[currentBar] = barColor;
-      if (barColor && barColor !== rec.color) rec.hasDynamicColor = true;
+      if (barColor !== rec.color) rec.hasDynamicColor = true;
       return { kind: 'plot_ref', plotId: rec.id };
     }
 
