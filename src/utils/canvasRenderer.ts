@@ -62,6 +62,7 @@ import {
   formatTryPrice,
   formatVolumeCompact,
   getDrawingHandles,
+  getIstanbulDayKey,
   indexToX,
   priceToY,
   timestampToIndex,
@@ -3192,16 +3193,29 @@ function drawBottomTimeAxis(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
+  const isIntraday =
+    timeframe === TimeframeKey.M15 ||
+    timeframe === TimeframeKey.H1 ||
+    timeframe === TimeframeKey.H4;
+
+  let prevDayKey: string | null = null;
   for (const idx of timeTicks) {
     if (idx < 0 || idx >= candles.length) continue;
     const x = indexToX(idx, candles.length, viewport, layout.mainPane.width);
     if (x < 32 || x > layout.mainPane.width - 32) continue;
+
+    const currentDayKey = getIstanbulDayKey(candles[idx].time);
+    const isDayTransition = isIntraday && (prevDayKey === null || currentDayKey !== prevDayKey);
+    prevDayKey = currentDayKey;
+
+    ctx.fillStyle = isDayTransition ? TV_COLORS.TEXT_PRIMARY : TV_COLORS.TEXT_SECONDARY;
     ctx.fillText(
-      formatCandleTimestamp(candles[idx].time, timeframe, false),
+      formatCandleTimestamp(candles[idx].time, timeframe, false, isDayTransition),
       x,
       axisY + layout.timeAxisHeight / 2
     );
   }
+  ctx.fillStyle = TV_COLORS.TEXT_SECONDARY;
 
   // Dikey çizgilerin alt tarih etiketleri
   for (const d of drawings) {

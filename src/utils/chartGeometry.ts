@@ -803,18 +803,93 @@ export function formatDurationCompact(totalSeconds: number): string {
   return mins > 0 ? `${hours}s ${mins}d` : `${hours}s`;
 }
 
+const TURKISH_MONTHS_SHORT = [
+  'Oca',
+  'Şub',
+  'Mar',
+  'Nis',
+  'May',
+  'Haz',
+  'Tem',
+  'Ağu',
+  'Eyl',
+  'Eki',
+  'Kas',
+  'Ara',
+] as const;
+
+const ISTANBUL_PARTS_FORMATTER = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/Istanbul',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+export interface IstanbulDateParts {
+  readonly year: number;
+  readonly month: number; // 1..12
+  readonly day: number; // 1..31
+  readonly hour: number; // 0..23
+  readonly minute: number; // 0..59
+}
+
+/**
+ * Unix zaman damgasını (saniye) tarayıcının yerel saat diliminden bağımsız olarak
+ * daima `Europe/Istanbul (UTC+3)` bileşenlerine dönüştürür.
+ * Mimar Notu: Tek bir önbellekli Intl.DateTimeFormat örneği kullanıldığı için
+ * 60fps canvas çizim döngüsünde ek bellek baskısı oluşturmaz.
+ */
+export function getIstanbulDateParts(unixSeconds: number): IstanbulDateParts {
+  const safeMs = Number.isFinite(unixSeconds) ? unixSeconds * 1000 : Date.now();
+  try {
+    const parts = ISTANBUL_PARTS_FORMATTER.formatToParts(new Date(safeMs));
+    let year = 1970;
+    let month = 1;
+    let day = 1;
+    let hour = 0;
+    let minute = 0;
+    for (const part of parts) {
+      if (part.type === 'year') year = Number(part.value);
+      else if (part.type === 'month') month = Number(part.value);
+      else if (part.type === 'day') day = Number(part.value);
+      else if (part.type === 'hour') hour = Number(part.value) % 24;
+      else if (part.type === 'minute') minute = Number(part.value);
+    }
+    return { year, month, day, hour, minute };
+  } catch {
+    // Fallback: Sabit UTC+3 (Türkiye kalıcı saati)
+    const trt = new Date(safeMs + 3 * 3600 * 1000);
+    return {
+      year: trt.getUTCFullYear(),
+      month: trt.getUTCMonth() + 1,
+      day: trt.getUTCDate(),
+      hour: trt.getUTCHours(),
+      minute: trt.getUTCMinutes(),
+    };
+  }
+}
+
+/** İki mumun aynı İstanbul (UTC+3) takvim gününe ait olup olmadığını kontrol için anahtar üretir */
+export function getIstanbulDayKey(unixSeconds: number): string {
+  const p = getIstanbulDateParts(unixSeconds);
+  return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
+}
+
 export function formatCandleTimestamp(
   unixSeconds: number,
   timeframe: TimeframeKey,
-  detailed: boolean = false
+  detailed: boolean = false,
+  forceDayLabel: boolean = false
 ): string {
-  const date = new Date(unixSeconds * 1000);
-  const months = ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara'];
-  const day = String(date.getDate()).padStart(2, '0');
-  const month = months[date.getMonth()];
-  const year = String(date.getFullYear()).slice(-2);
-  const hours = String(date.getHours()).padStart(2, '0');
-  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const p = getIstanbulDateParts(unixSeconds);
+  const day = String(p.day).padStart(2, '0');
+  const month = TURKISH_MONTHS_SHORT[Math.max(0, Math.min(11, p.month - 1))];
+  const year = String(p.year).slice(-2);
+  const hours = String(p.hour).padStart(2, '0');
+  const minutes = String(p.minute).padStart(2, '0');
 
   const isIntraday =
     timeframe === TimeframeKey.M15 ||
@@ -824,13 +899,14 @@ export function formatCandleTimestamp(
   if (detailed) {
     return isIntraday
       ? `${day} ${month} '${year} ${hours}:${minutes}`
-      : `${day} ${month} ${date.getFullYear()}`;
+      : `${day} ${month} ${p.year}`;
   }
 
   if (isIntraday) {
-    return hours === '09' || hours === '10' || hours === '00'
-      ? `${day} ${month}`
-      : `${hours}:${minutes}`;
+    if (forceDayLabel) {
+      return `${day} ${month}`;
+    }
+    return `${hours}:${minutes}`;
   }
 
   return `${day} ${month} '${year}`;

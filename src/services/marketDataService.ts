@@ -281,6 +281,136 @@ function roundPriceForAsset(price: number, meta: StockMeta): number {
   return Math.round(price * factor) / factor;
 }
 
+const TRT_OFFSET_SEC = 3 * 3600;
+const DAY_SECONDS = 86_400;
+
+/**
+ * Verilen piyasa sınıfı ve zaman dilimi için yalnızca geçerli borsa seans
+ * saatlerine (ör. BIST için Pzt-Cum 10:00-18:00 UTC+3) ait zaman damgaları üretir.
+ * Mimar Notu: BIST hisselerinde gece 04:00 veya hafta sonu mumları oluşmasını
+ * kesin olarak engeller; Kripto için 7/24 kesintisiz zaman akışını korur.
+ */
+function generateMarketSessionTimestamps(
+  meta: StockMeta,
+  timeframe: TimeframeKey,
+  count: number
+): number[] {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const spec = TIMEFRAME_SPECS[timeframe];
+
+  // Kripto 7/24 işlem görür; UTC+3 saat sınırlarına hizalı ardışık mumlar üret
+  if (meta.market === MarketAssetClass.CRYPTO) {
+    const step = spec.stepSeconds;
+    const localNow = nowSec + TRT_OFFSET_SEC;
+    const alignedLocal = localNow - (localNow % step);
+    const alignedEnd = alignedLocal - TRT_OFFSET_SEC;
+    const result: number[] = new Array(count);
+    for (let i = 0; i < count; i++) {
+      result[i] = alignedEnd - (count - 1 - i) * step;
+    }
+    return result;
+  }
+
+  // Haftalık zaman dilimi: Her zaman Pazartesi 10:00 TRT (BIST/Genel)
+  if (timeframe === TimeframeKey.W1) {
+    const trtNow = new Date((nowSec + TRT_OFFSET_SEC) * 1000);
+    const dow = trtNow.getUTCDay(); // 0=Paz, 1=Pzt ... 6=Cmt
+    const daysSinceMonday = dow === 0 ? 6 : dow - 1;
+    let mondayUtcSec =
+      Math.floor(
+        Date.UTC(trtNow.getUTCFullYear(), trtNow.getUTCMonth(), trtNow.getUTCDate() - daysSinceMonday, 10, 0, 0) /
+          1000
+      ) - TRT_OFFSET_SEC;
+    if (mondayUtcSec > nowSec) {
+      mondayUtcSec -= 7 * DAY_SECONDS;
+    }
+    const result: number[] = new Array(count);
+    for (let i = 0; i < count; i++) {
+      result[i] = mondayUtcSec - (count - 1 - i) * 7 * DAY_SECONDS;
+    }
+    return result;
+  }
+
+  // Seans saatleri (TRT / UTC+3 dakika cinsinden gün başından itibaren)
+  const buildDaySlotsMinutes = (): number[] => {
+    if (timeframe === TimeframeKey.D1) {
+      return meta.market === MarketAssetClass.US_STOCK || meta.market === MarketAssetClass.INDEX
+        ? [16 * 60 + 30]
+        : [10 * 60];
+    }
+
+    if (meta.market === MarketAssetClass.BIST) {
+      if (timeframe === TimeframeKey.H4) {
+        return [10 * 60, 14 * 60];
+      }
+      if (timeframe === TimeframeKey.H1) {
+        // TradingView BIST 1S mumları: 10:00, 11:00, ..., 17:00
+        return [600, 660, 720, 780, 840, 900, 960, 1020];
+      }
+      // 15D: 10:00 .. 17:45 (32 mum/gün)
+      const slots: number[] = [];
+      for (let m = 10 * 60; m < 18 * 60; m += 15) {
+        slots.push(m);
+      }
+      return slots;
+    }
+
+    if (meta.market === MarketAssetClass.US_STOCK || meta.market === MarketAssetClass.INDEX) {
+      // ABD borsaları TRT (UTC+3): 16:30 - 23:00
+      if (timeframe === TimeframeKey.H4) {
+        return [16 * 60 + 30, 20 * 60 + 30];
+      }
+      if (timeframe === TimeframeKey.H1) {
+        return [16 * 60 + 30, 17 * 60 + 30, 18 * 60 + 30, 19 * 60 + 30, 20 * 60 + 30, 21 * 60 + 30, 22 * 60 + 30];
+      }
+      const slots: number[] = [];
+      for (let m = 16 * 60 + 30; m < 23 * 60; m += 15) {
+        slots.push(m);
+      }
+      return slots;
+    }
+
+    // Forex ve Emtia: Pzt-Cum 24 saat
+    const stepMin = Math.round(spec.stepSeconds / 60);
+    const slots: number[] = [];
+    for (let m = 0; m < 24 * 60; m += stepMin) {
+      slots.push(m);
+    }
+    return slots;
+  };
+
+  const daySlotsMin = buildDaySlotsMinutes();
+  const collectedDescending: number[] = [];
+
+  const trtNow = new Date((nowSec + TRT_OFFSET_SEC) * 1000);
+  let cursorYear = trtNow.getUTCFullYear();
+  let cursorMonth = trtNow.getUTCMonth();
+  let cursorDay = trtNow.getUTCDate();
+
+  let safetyDays = 0;
+  while (collectedDescending.length < count && safetyDays < 4000) {
+    const dayDate = new Date(Date.UTC(cursorYear, cursorMonth, cursorDay, 0, 0, 0));
+    const dow = dayDate.getUTCDay();
+
+    // Hafta sonlarını (Cumartesi=6, Pazar=0) atla
+    if (dow !== 0 && dow !== 6) {
+      const midnightTrtUtcSec = Math.floor(dayDate.getTime() / 1000) - TRT_OFFSET_SEC;
+      for (let s = daySlotsMin.length - 1; s >= 0 && collectedDescending.length < count; s--) {
+        const ts = midnightTrtUtcSec + daySlotsMin[s] * 60;
+        if (ts <= nowSec) {
+          collectedDescending.push(ts);
+        }
+      }
+    }
+
+    cursorDay -= 1;
+    safetyDays += 1;
+  }
+
+  collectedDescending.reverse();
+  return collectedDescending;
+}
+
 /**
  * Gerçekçi çoklu piyasa OHLCV verisi üretir (canlı veri kesintisi veya izleme listesi önizlemesi için).
  */
@@ -295,8 +425,7 @@ export function generateSimulatedBistData(
   const rand = createSeededRandom(seed);
 
   // Zaman dilimine göre volatilite ölçekleme (kare kök zaman yasası)
-  const dailySeconds = 86400;
-  const timeScale = Math.sqrt(Math.max(spec.stepSeconds / dailySeconds, 0.04));
+  const timeScale = Math.sqrt(Math.max(spec.stepSeconds / DAY_SECONDS, 0.04));
   const barVolatility = meta.dailyVolatility * timeScale;
 
   // Son mumun güncel fiyata yakın bitmesi için önce ham getirileri üretip sonra ölçekliyoruz
@@ -318,10 +447,9 @@ export function generateSimulatedBistData(
   }
 
   const finalScale = meta.basePrice / closes[count - 1];
+  const timestamps = generateMarketSessionTimestamps(meta, timeframe, count);
   const candles: Candle[] = [];
 
-  const nowSec = Math.floor(Date.now() / 1000);
-  const alignedEnd = nowSec - (nowSec % spec.stepSeconds);
   const minFloor = Math.max(1 / Math.pow(10, meta.decimals), meta.basePrice * 0.05);
 
   let prevClose = roundPriceForAsset(closes[0] * finalScale, meta);
@@ -343,13 +471,13 @@ export function generateSimulatedBistData(
     const low = roundPriceForAsset(Math.max(minFloor, bodyBottom - lowerWick), meta);
 
     const moveIntensity = Math.abs(close - open) / Math.max(open * barVolatility, 1e-6);
-    const volumeScale = (spec.stepSeconds / dailySeconds) * (0.55 + rand() * 0.75 + moveIntensity * 0.55);
+    const volumeScale = (spec.stepSeconds / DAY_SECONDS) * (0.55 + rand() * 0.75 + moveIntensity * 0.55);
     const volume =
       meta.avgVolume > 0
         ? Math.max(100, Math.round(meta.avgVolume * Math.max(volumeScale, 0.08)))
         : 0;
 
-    const time = alignedEnd - (count - 1 - i) * spec.stepSeconds;
+    const time = timestamps[i];
     candles.push({ time, open, high, low, close, volume });
     prevClose = close;
   }
@@ -364,7 +492,8 @@ export function generateSimulatedBistData(
  */
 function parseYahooChartResponse(
   payload: unknown,
-  aggregateFactor: number
+  aggregateFactor: number,
+  meta: StockMeta
 ): ReadonlyArray<Candle> {
   const data = payload as YahooChartResponse;
   const result = data?.chart?.result?.[0];
@@ -430,21 +559,60 @@ function parseYahooChartResponse(
     return rawCandles;
   }
 
-  return aggregateCandles(rawCandles, aggregateFactor);
+  return aggregateCandles(rawCandles, aggregateFactor, meta);
 }
 
 /**
- * 1 saatlik mumları 4 saatlik mumlara birleştirir (4S zaman dilimi desteği için).
+ * 1 saatlik mumları 4 saatlik mumlara seans sınırlarına saygılı biçimde birleştirir.
+ * Mimar Notu: Basit `i += 4` dilimlemesi BIST gibi günde 8-9 saat açık piyasalarda
+ * iki farklı işlem gününü tek mumda karıştırıyordu; bu yüzden İstanbul (UTC+3)
+ * takvim günü ve seans bloğu bazlı gruplama yapılır.
  */
 function aggregateCandles(
   candles: ReadonlyArray<Candle>,
-  factor: number
+  factor: number,
+  meta: StockMeta
 ): ReadonlyArray<Candle> {
-  const grouped: Candle[] = [];
+  const buckets = new Map<string, Candle[]>();
+  const bucketOrder: string[] = [];
 
-  for (let i = 0; i < candles.length; i += factor) {
-    const slice = candles.slice(i, i + factor);
-    if (slice.length === 0) continue;
+  for (const bar of candles) {
+    const trtSec = bar.time + TRT_OFFSET_SEC;
+    const trtDate = new Date(trtSec * 1000);
+    const dayKey = `${trtDate.getUTCFullYear()}-${trtDate.getUTCMonth() + 1}-${trtDate.getUTCDate()}`;
+    const hourTrt = trtDate.getUTCHours();
+
+    let bucketKey: string;
+    if (meta.market === MarketAssetClass.BIST) {
+      // BIST 4S: Sabah seansı (< 14:00 TRT) ve öğleden sonra seansı (>= 14:00 TRT)
+      const sessionHalf = hourTrt < 14 ? 'AM' : 'PM';
+      bucketKey = `${dayKey}_${sessionHalf}`;
+    } else if (
+      meta.market === MarketAssetClass.US_STOCK ||
+      meta.market === MarketAssetClass.INDEX
+    ) {
+      // ABD borsaları TRT: İlk 4 saat (< 20:00 TRT) ve kapanış 4 saati (>= 20:00 TRT)
+      const sessionHalf = hourTrt < 20 ? 'AM' : 'PM';
+      bucketKey = `${dayKey}_${sessionHalf}`;
+    } else {
+      // Kripto / Forex / Emtia: 4 saatlik UTC+3 blokları
+      const block = Math.floor(trtSec / (factor * 3600));
+      bucketKey = String(block);
+    }
+
+    let list = buckets.get(bucketKey);
+    if (!list) {
+      list = [];
+      buckets.set(bucketKey, list);
+      bucketOrder.push(bucketKey);
+    }
+    list.push(bar);
+  }
+
+  const grouped: Candle[] = [];
+  for (const key of bucketOrder) {
+    const slice = buckets.get(key);
+    if (!slice || slice.length === 0) continue;
 
     let high = -Infinity;
     let low = Infinity;
@@ -509,7 +677,7 @@ export async function fetchBistMarketData(
     const response = await fetchWithTimeout(serverProxyUrl, 7500);
     if (response.ok) {
       const rawJson: unknown = await response.json();
-      const candles = parseYahooChartResponse(rawJson, spec.aggregateFactor);
+      const candles = parseYahooChartResponse(rawJson, spec.aggregateFactor, meta);
       console.info(
         `[BAŞARILI] ${symbol} (${yahooTicker}) canlı verisi yerel sunucu üzerinden yüklendi (${candles.length} mum).`
       );
@@ -544,7 +712,7 @@ export async function fetchBistMarketData(
 
       const rawJson: unknown = await response.json();
       const unwrapped = proxy.unwrap(rawJson);
-      const candles = parseYahooChartResponse(unwrapped, spec.aggregateFactor);
+      const candles = parseYahooChartResponse(unwrapped, spec.aggregateFactor, meta);
 
       console.info(
         `[BAŞARILI] ${symbol} (${yahooTicker}) canlı verisi ${proxy.name} üzerinden yüklendi (${candles.length} mum).`

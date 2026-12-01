@@ -9,6 +9,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, ChevronLeft, ChevronRight, Clock, X } from 'lucide-react';
 import { Candle, TimeframeKey } from '../types/chart';
+import { getIstanbulDateParts } from '../utils/chartGeometry';
 
 export interface GoToDateModalProps {
   readonly open: boolean;
@@ -44,18 +45,18 @@ function pad2(n: number): string {
 }
 
 function toLocalDateStr(unixSeconds: number): string {
-  const d = new Date(unixSeconds * 1000);
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  const p = getIstanbulDateParts(unixSeconds);
+  return `${p.year}-${pad2(p.month)}-${pad2(p.day)}`;
 }
 
 function toLocalTimeStr(unixSeconds: number): string {
-  const d = new Date(unixSeconds * 1000);
-  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const p = getIstanbulDateParts(unixSeconds);
+  return `${pad2(p.hour)}:${pad2(p.minute)}`;
 }
 
 function formatReadableDateTr(unixSeconds: number): string {
-  const d = new Date(unixSeconds * 1000);
-  return `${pad2(d.getDate())} ${MONTH_NAMES_TR[d.getMonth()].slice(0, 3)} ${d.getFullYear()}`;
+  const p = getIstanbulDateParts(unixSeconds);
+  return `${pad2(p.day)} ${MONTH_NAMES_TR[Math.max(0, Math.min(11, p.month - 1))].slice(0, 3)} ${p.year}`;
 }
 
 function parseDateAndTimeToUnix(dateStr: string, timeStr: string): number | null {
@@ -68,9 +69,10 @@ function parseDateAndTimeToUnix(dateStr: string, timeStr: string): number | null
   const hours = Number.isFinite(timeParts[0]) ? Math.max(0, Math.min(23, timeParts[0])) : 10;
   const mins = Number.isFinite(timeParts[1]) ? Math.max(0, Math.min(59, timeParts[1])) : 0;
 
-  const dt = new Date(year, month - 1, day, hours, mins, 0, 0);
-  if (Number.isNaN(dt.getTime())) return null;
-  return Math.floor(dt.getTime() / 1000);
+  // Europe/Istanbul (UTC+3) tarih/saatini Unix saniyesine çevir
+  const utcMs = Date.UTC(year, month - 1, day, hours, mins, 0, 0) - 3 * 3600 * 1000;
+  if (Number.isNaN(utcMs)) return null;
+  return Math.floor(utcMs / 1000);
 }
 
 export const GoToDateModal: React.FC<GoToDateModalProps> = ({
