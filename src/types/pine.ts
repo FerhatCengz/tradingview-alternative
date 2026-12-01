@@ -96,6 +96,11 @@ export interface PineBgColorOutput {
   readonly colors: ReadonlyArray<string | null>;
 }
 
+/** Pine Script barcolor() çağrılarından üretilen mum başına renk geçersiz kılma serisi */
+export interface PineBarColorOutput {
+  readonly colors: ReadonlyArray<string | null>;
+}
+
 export interface PineLineOutput {
   readonly id: string;
   readonly x1: number;
@@ -185,6 +190,7 @@ export interface PineCompiledScript {
   readonly fills: ReadonlyArray<PineFillOutput>;
   readonly shapes: ReadonlyArray<PineShapeOutput>;
   readonly bgcolors: ReadonlyArray<PineBgColorOutput>;
+  readonly barcolors: ReadonlyArray<PineBarColorOutput>;
   readonly lines: ReadonlyArray<PineLineOutput>;
   readonly labels: ReadonlyArray<PineLabelOutput>;
   readonly boxes: ReadonlyArray<PineBoxOutput>;
@@ -206,7 +212,7 @@ export interface PineScriptItem {
 export interface PineTemplateSpec {
   readonly id: string;
   readonly name: string;
-  readonly category: 'Trend' | 'Osilatör' | 'Volatilite' | 'Strateji' | 'SMC' | 'Boş';
+  readonly category: 'Trend' | 'Osilatör' | 'Volatilite' | 'Hacim' | 'Strateji' | 'SMC' | 'Boş';
   readonly overlay: boolean;
   readonly description: string;
   readonly code: string;

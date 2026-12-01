@@ -144,6 +144,8 @@ export enum IndicatorId {
   PSAR = 'psar',
   DONCHIAN = 'donchian',
   FVG = 'fvg',
+  GOLD_CANDLE = 'goldCandle',
+  GOLD_CANDLE_BEAR = 'goldCandleBear',
   VOLUME = 'volume',
   RVOL = 'rvol',
   RSI14 = 'rsi14',

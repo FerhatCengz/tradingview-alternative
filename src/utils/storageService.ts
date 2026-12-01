@@ -46,8 +46,17 @@ import {
   WorkspaceLayoutDimensions,
 } from '../types/chart';
 
-import { PINE_SCRIPT_TEMPLATES } from '../constants/pineTemplates';
+import {
+  GOLD_MUM_BEAR_PINE_SCRIPT_ID,
+  GOLD_MUM_BEAR_TEMPLATE_ID,
+  GOLD_MUM_PINE_SCRIPT_ID,
+  GOLD_MUM_TEMPLATE_ID,
+  PINE_SCRIPT_TEMPLATES,
+} from '../constants/pineTemplates';
 import { PineScriptItem } from '../types/pine';
+
+const PINE_GOLD_SEEDED_KEY = 'bist_tv_pine_gold_rvol_seeded_v1';
+const PINE_GOLD_BEAR_SEEDED_KEY = 'bist_tv_pine_gold_bear_rvol_seeded_v1';
 
 const PINE_SCRIPTS_STORAGE_KEY = 'bist_tv_pine_scripts_v1';
 const FIBONACCI_DEFAULTS_STORAGE_KEY = 'bist_tv_fib_defaults_v1';
@@ -552,20 +561,51 @@ export function saveMultiChartConfig(config: MultiChartConfig): void {
 }
 
 export function loadPineScripts(): ReadonlyArray<PineScriptItem> {
-  const defaultScript: PineScriptItem = {
-    id: 'pine_default_ema_cross',
-    name: PINE_SCRIPT_TEMPLATES[0].name,
-    code: PINE_SCRIPT_TEMPLATES[0].code,
+  const goldBullTpl =
+    PINE_SCRIPT_TEMPLATES.find((t) => t.id === GOLD_MUM_TEMPLATE_ID) ?? PINE_SCRIPT_TEMPLATES[0];
+  const goldBearTpl =
+    PINE_SCRIPT_TEMPLATES.find((t) => t.id === GOLD_MUM_BEAR_TEMPLATE_ID) ??
+    PINE_SCRIPT_TEMPLATES[1] ??
+    PINE_SCRIPT_TEMPLATES[0];
+  const fallbackTpl =
+    PINE_SCRIPT_TEMPLATES.find((t) => t.id === 'likidite_pro_v6') ?? PINE_SCRIPT_TEMPLATES[0];
+
+  const goldBullScript: PineScriptItem = {
+    id: GOLD_MUM_PINE_SCRIPT_ID,
+    name: goldBullTpl.name,
+    code: goldBullTpl.code,
     enabled: false,
     visible: true,
     updatedAt: Date.now(),
   };
 
+  const goldBearScript: PineScriptItem = {
+    id: GOLD_MUM_BEAR_PINE_SCRIPT_ID,
+    name: goldBearTpl.name,
+    code: goldBearTpl.code,
+    enabled: false,
+    visible: true,
+    updatedAt: Date.now() - 500,
+  };
+
+  const defaultScript: PineScriptItem = {
+    id: 'pine_default_ema_cross',
+    name: fallbackTpl.name,
+    code: fallbackTpl.code,
+    enabled: false,
+    visible: true,
+    updatedAt: Date.now() - 1000,
+  };
+
   try {
     const raw = window.localStorage.getItem(PINE_SCRIPTS_STORAGE_KEY);
-    if (!raw) return [defaultScript];
+    if (!raw) {
+      window.localStorage.setItem(PINE_GOLD_SEEDED_KEY, '1');
+      window.localStorage.setItem(PINE_GOLD_BEAR_SEEDED_KEY, '1');
+      return [goldBullScript, goldBearScript, defaultScript];
+    }
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [defaultScript];
+    if (!Array.isArray(parsed)) return [goldBullScript, goldBearScript, defaultScript];
 
     const valid: PineScriptItem[] = [];
     for (const item of parsed) {
@@ -587,11 +627,47 @@ export function loadPineScripts(): ReadonlyArray<PineScriptItem> {
         });
       }
     }
-    return valid.length > 0 ? valid : [defaultScript];
+
+    if (valid.length === 0) return [goldBullScript, goldBearScript, defaultScript];
+
+    // Mimar Notu: Mevcut oturumlarda düzenlenmemiş eski Gold Mum dosyasını Yükselen sürümüne
+    // yükseltir ve Gold Mum - Düşen komut dosyasını bir kez otomatik ekler.
+    const alreadySeededBull = window.localStorage.getItem(PINE_GOLD_SEEDED_KEY) === '1';
+    const alreadySeededBear = window.localStorage.getItem(PINE_GOLD_BEAR_SEEDED_KEY) === '1';
+
+    const bullIndex = valid.findIndex((s) => s.id === GOLD_MUM_PINE_SCRIPT_ID);
+    if (bullIndex === -1 && !alreadySeededBull) {
+      window.localStorage.setItem(PINE_GOLD_SEEDED_KEY, '1');
+      valid.unshift(goldBullScript);
+    } else if (
+      bullIndex !== -1 &&
+      (valid[bullIndex].name === 'Gold Mum (Göreceli Hacim ≥ 2x)' ||
+        valid[bullIndex].code.includes('isGoldMum  ='))
+    ) {
+      valid[bullIndex] = {
+        ...valid[bullIndex],
+        name: goldBullTpl.name,
+        code: goldBullTpl.code,
+        updatedAt: Date.now(),
+      };
+    }
+
+    const bearIndex = valid.findIndex((s) => s.id === GOLD_MUM_BEAR_PINE_SCRIPT_ID);
+    if (bearIndex === -1 && !alreadySeededBear) {
+      window.localStorage.setItem(PINE_GOLD_BEAR_SEEDED_KEY, '1');
+      const insertAt = valid.findIndex((s) => s.id === GOLD_MUM_PINE_SCRIPT_ID);
+      if (insertAt >= 0) {
+        valid.splice(insertAt + 1, 0, goldBearScript);
+      } else {
+        valid.unshift(goldBearScript);
+      }
+    }
+
+    return valid;
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'Bilinmeyen hata';
     console.warn(`[UYARI] Pine Script komut dosyaları okunamadı: ${msg}`);
-    return [defaultScript];
+    return [goldBullScript, goldBearScript, defaultScript];
   }
 }
 

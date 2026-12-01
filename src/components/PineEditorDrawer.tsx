@@ -838,6 +838,13 @@ export const PineEditorDrawer: React.FC<PineEditorDrawerProps> = ({
                 compiledPreview.boxes.length > 0 ? `${compiledPreview.boxes.length} kutu` : null,
                 compiledPreview.tables.length > 0 ? `${compiledPreview.tables.length} tablo` : null,
                 compiledPreview.shapes.length > 0 ? `${compiledPreview.shapes.length} sinyal` : null,
+                (() => {
+                  const coloredCount = compiledPreview.barcolors.reduce(
+                    (acc, bc) => acc + bc.colors.filter((c) => c !== null).length,
+                    0
+                  );
+                  return coloredCount > 0 ? `${coloredCount} boyalı mum` : null;
+                })(),
               ]
                 .filter(Boolean)
                 .join(', ') || 'Çıktı hazır'}

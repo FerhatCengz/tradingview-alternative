@@ -6,7 +6,75 @@
 
 import { PineTemplateSpec } from '../types/pine';
 
+/** Kalıcı Pine Editör listesinde Gold Mum komut dosyalarını tanımlamak için sabit kimlikler */
+export const GOLD_MUM_TEMPLATE_ID = 'gold_mum_yukselen_rvol_2x';
+export const GOLD_MUM_PINE_SCRIPT_ID = 'pine_gold_mum_rvol_2x';
+export const GOLD_MUM_BEAR_TEMPLATE_ID = 'gold_mum_dusen_rvol_2x';
+export const GOLD_MUM_BEAR_PINE_SCRIPT_ID = 'pine_gold_mum_dusen_rvol_2x';
+
 export const PINE_SCRIPT_TEMPLATES: ReadonlyArray<PineTemplateSpec> = [
+  {
+    id: GOLD_MUM_TEMPLATE_ID,
+    name: 'Gold Mum - Yükselen (RVOL ≥ 2x)',
+    category: 'Hacim',
+    overlay: true,
+    description:
+      'Göreceli hacmi (RVOL) 2.0x ve üzeri olan yeşil yükseliş mumlarını parlak altın sarısı (#f5b800) renkte boyar.',
+    code: `//@version=6
+// ════════════════════════════════════════════════════════════════════════════
+//  GOLD MUM - YÜKSELEN — Yeşil Mum + Göreceli Hacim (RVOL) >= 2.0x
+//  Mimar Notu: Mevcut mum hariç önceki N barın hacim ortalaması alınarak
+//  lookahead sapması olmadan gerçek RVOL hesaplanır.
+// ════════════════════════════════════════════════════════════════════════════
+indicator("Gold Mum - Yükselen (RVOL ≥ 2x)", shorttitle = "Gold Mum ▲", overlay = true)
+
+// ── Girdiler ────────────────────────────────────────────────────────────────
+rvolLen    = input.int(20, "Hacim Ort. Periyodu", minval = 2, maxval = 200)
+goldThresh = input.float(2.0, "Gold Mum RVOL Eşiği (x)", minval = 1.0, step = 0.25)
+goldColor  = input.color(#f5b800, "Yükselen Gold Rengi")
+showMark   = input.bool(true, "Mum Altı Gold İşareti")
+
+// ── Göreceli Hacim & Yükselen Mum Koşulu ────────────────────────────────────
+avgPrevVol  = ta.sma(volume[1], rvolLen)
+rvol        = avgPrevVol > 0 ? volume / avgPrevVol : na
+isBullGold  = close > open and not na(rvol) and rvol >= goldThresh
+
+// ── Mum Boyama & Sinyal ─────────────────────────────────────────────────────
+barcolor(isBullGold ? goldColor : na, title = "Gold Mum - Yükselen")
+plotshape(showMark and isBullGold, title = "Gold Yükselen (≥ 2x)", style = shape.diamond, location = location.belowbar, color = goldColor, text = "G▲", textcolor = #ffe57f)
+plot(rvol, title = "Göreceli Hacim (RVOL)", color = goldColor, display = display.data_window)`,
+  },
+  {
+    id: GOLD_MUM_BEAR_TEMPLATE_ID,
+    name: 'Gold Mum - Düşen (RVOL ≥ 2x)',
+    category: 'Hacim',
+    overlay: true,
+    description:
+      'Göreceli hacmi (RVOL) 2.0x ve üzeri olan kırmızı düşüş mumlarını parlak eflatun (#e040fb) renkte boyar.',
+    code: `//@version=6
+// ════════════════════════════════════════════════════════════════════════════
+//  GOLD MUM - DÜŞEN — Kırmızı Mum + Göreceli Hacim (RVOL) >= 2.0x
+//  Mimar Notu: Yükselen Gold Mum'dan (altın sarısı) net ayrışması için
+//  yüksek kontrastlı eflatun (#e040fb) renk kullanılır.
+// ════════════════════════════════════════════════════════════════════════════
+indicator("Gold Mum - Düşen (RVOL ≥ 2x)", shorttitle = "Gold Mum ▼", overlay = true)
+
+// ── Girdiler ────────────────────────────────────────────────────────────────
+rvolLen    = input.int(20, "Hacim Ort. Periyodu", minval = 2, maxval = 200)
+goldThresh = input.float(2.0, "Gold Mum RVOL Eşiği (x)", minval = 1.0, step = 0.25)
+bearColor  = input.color(#e040fb, "Düşen Gold Rengi")
+showMark   = input.bool(true, "Mum Üstü Gold İşareti")
+
+// ── Göreceli Hacim & Düşen Mum Koşulu ───────────────────────────────────────
+avgPrevVol  = ta.sma(volume[1], rvolLen)
+rvol        = avgPrevVol > 0 ? volume / avgPrevVol : na
+isBearGold  = close < open and not na(rvol) and rvol >= goldThresh
+
+// ── Mum Boyama & Sinyal ─────────────────────────────────────────────────────
+barcolor(isBearGold ? bearColor : na, title = "Gold Mum - Düşen")
+plotshape(showMark and isBearGold, title = "Gold Düşen (≥ 2x)", style = shape.diamond, location = location.abovebar, color = bearColor, text = "G▼", textcolor = #f5b3ff)
+plot(rvol, title = "Göreceli Hacim (RVOL)", color = bearColor, display = display.data_window)`,
+  },
   {
     id: 'likidite_pro_v6',
     name: 'Likidite PRO (Pine v6 · SMC)',
@@ -371,6 +439,7 @@ export const PINE_SYNTAX_REFERENCE: ReadonlyArray<{
       { signature: 'hline(price, title, color, linestyle)', desc: 'Sabit yatay referans çizgisi' },
       { signature: 'fill(p1, p2, color)', desc: 'İki plot arası renkli dolgu' },
       { signature: 'plotshape(cond, style, location, color, text)', desc: 'Mum üstü/altı AL-SAT ve işaretler' },
+      { signature: 'barcolor(cond ? #f5b800 : na)', desc: 'Koşula göre mum gövde ve fitil rengini boya' },
       { signature: 'bgcolor(color) / color.new(color.teal, 80)', desc: 'Arka plan vurgusu ve şeffaflık' },
     ],
   },

@@ -15,6 +15,7 @@
 
 import { Candle } from '../types/chart';
 import {
+  PineBarColorOutput,
   PineBgColorOutput,
   PineBoxOutput,
   PineCompiledScript,
@@ -1530,6 +1531,7 @@ export function executePineScript(
       fills: [],
       shapes: [],
       bgcolors: [],
+      barcolors: [],
       lines: [],
       labels: [],
       boxes: [],
@@ -1566,6 +1568,7 @@ export function executePineScript(
       fills: [],
       shapes: [],
       bgcolors: [],
+      barcolors: [],
       lines: [],
       labels: [],
       boxes: [],
@@ -1656,6 +1659,7 @@ export function executePineScript(
   const fillRegistry = new Map<number, FillRecord>();
   const shapeRegistry = new Map<string, ShapeRecord>();
   const bgRegistry = new Map<number, BgRecord>();
+  const barColorRegistry = new Map<number, BgRecord>();
 
   const liveLines: MutableLine[] = [];
   const liveLabels: MutableLabel[] = [];
@@ -3285,6 +3289,23 @@ export function executePineScript(
       return null;
     }
 
+    if (path === 'barcolor') {
+      // Mimar Notu: TradingView barcolor(color, offset, ...) çağrısını destekler.
+      // offset verilmişse hedef mum indeksini sınır kontrolüyle günceller.
+      const c = resolveOptionalColorVal(getArg(args, 0, 'color'));
+      const offset = Math.trunc(asNumber(getArg(args, 1, 'offset')) ?? 0);
+      let rec = barColorRegistry.get(callId);
+      if (!rec) {
+        rec = { colors: new Array<string | null>(n).fill(null) };
+        barColorRegistry.set(callId, rec);
+      }
+      const targetIdx = currentBar + offset;
+      if (targetIdx >= 0 && targetIdx < n) {
+        rec.colors[targetIdx] = c;
+      }
+      return null;
+    }
+
     if (path === 'strategy.entry' || path === 'strategy.order') {
       const entryId = asString(getArg(args, 0, 'id'), 'GİRİŞ');
       const dirRaw = asString(getArg(args, 1, 'direction'), 'long').toLowerCase();
@@ -3340,7 +3361,6 @@ export function executePineScript(
     if (
       path === 'alert' ||
       path === 'alertcondition' ||
-      path === 'barcolor' ||
       path === 'log.info' ||
       path === 'log.warning' ||
       path === 'log.error'
@@ -3615,6 +3635,10 @@ export function executePineScript(
     colors: rec.colors,
   }));
 
+  const barcolors: PineBarColorOutput[] = Array.from(barColorRegistry.values()).map((rec) => ({
+    colors: rec.colors,
+  }));
+
   const lines: PineLineOutput[] = liveLines
     .filter((l) => !l.deleted)
     .slice(-maxLinesCount)
@@ -3707,6 +3731,7 @@ export function executePineScript(
     fills,
     shapes,
     bgcolors,
+    barcolors,
     lines,
     labels,
     boxes,

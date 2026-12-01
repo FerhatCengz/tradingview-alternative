@@ -76,6 +76,7 @@ import {
   DEFAULT_TOOL_COLOR,
   DRAWING_COLORS,
   INDICATOR_MAP,
+  INDICATOR_PERIODS,
   MARKET_CLASS_META,
   MARKET_CLASS_ORDER,
   MULTICHART_SPLIT_LIMITS,
@@ -90,6 +91,13 @@ import {
   TOOL_SHORTCUT_BADGE,
   WORKSPACE_RESIZE_LIMITS,
 } from './constants/market';
+import {
+  GOLD_MUM_BEAR_PINE_SCRIPT_ID,
+  GOLD_MUM_BEAR_TEMPLATE_ID,
+  GOLD_MUM_PINE_SCRIPT_ID,
+  GOLD_MUM_TEMPLATE_ID,
+  PINE_SCRIPT_TEMPLATES,
+} from './constants/pineTemplates';
 import {
   fetchBistMarketData,
   resolveStockMeta,
@@ -1525,6 +1533,45 @@ export default function App() {
       setPineEditorOpen(true);
     },
     [pineScripts]
+  );
+
+  const handleOpenIndicatorInPineEditor = useCallback(
+    (indicatorId: IndicatorId) => {
+      const targetMeta =
+        indicatorId === IndicatorId.GOLD_CANDLE
+          ? { scriptId: GOLD_MUM_PINE_SCRIPT_ID, templateId: GOLD_MUM_TEMPLATE_ID }
+          : indicatorId === IndicatorId.GOLD_CANDLE_BEAR
+            ? { scriptId: GOLD_MUM_BEAR_PINE_SCRIPT_ID, templateId: GOLD_MUM_BEAR_TEMPLATE_ID }
+            : null;
+      if (!targetMeta) return;
+
+      setIndicatorsModalOpen(false);
+      const existing = pineScripts.find((s) => s.id === targetMeta.scriptId);
+      if (existing) {
+        setActivePineScriptId(existing.id);
+        setPineDraftCode(existing.code);
+        setPineEditorOpen(true);
+        showShortcutToast(`${existing.name} editörde açıldı`);
+        return;
+      }
+      const tpl = PINE_SCRIPT_TEMPLATES.find((t) => t.id === targetMeta.templateId);
+      if (tpl) {
+        const created: PineScriptItem = {
+          id: targetMeta.scriptId,
+          name: tpl.name,
+          code: tpl.code,
+          enabled: false,
+          visible: true,
+          updatedAt: Date.now(),
+        };
+        setPineScripts((prev) => [created, ...prev]);
+        setActivePineScriptId(created.id);
+        setPineDraftCode(created.code);
+        setPineEditorOpen(true);
+        showShortcutToast(`${tpl.name} oluşturuldu ve açıldı`);
+      }
+    },
+    [pineScripts, showShortcutToast]
   );
 
   // --- 6. Dışarı Tıklayınca Açık Menüleri Kapat ---
@@ -6616,6 +6663,7 @@ export default function App() {
         onRemoveIndicator={handleRemoveIndicator}
         onClearAllIndicators={handleClearAllIndicators}
         onToggleFavorite={handleToggleFavoriteIndicator}
+        onOpenInPineEditor={handleOpenIndicatorInPineEditor}
       />
 
       {/* ÇİZİM STİL & METİN AYARLARI PENCERESİ (TRADINGVIEW STİLİ) */}
@@ -6740,6 +6788,30 @@ function getIndicatorLegendTokens(
     }
     case IndicatorId.FVG: {
       return [{ value: `${series.fvgZones.length} bölge`, color: '#34d399' }];
+    }
+    case IndicatorId.GOLD_CANDLE: {
+      const bar = candles[idx];
+      const rvol = series.rvol20[idx];
+      if (!bar || rvol === null || rvol === undefined) return [];
+      const isGoldBull = bar.close > bar.open && rvol >= INDICATOR_PERIODS.RVOL_EXTREME_THRESHOLD;
+      return isGoldBull
+        ? [
+            { label: 'RVOL', value: `${rvol.toFixed(2).replace('.', ',')}x`, color: '#f5b800' },
+            { value: '★ GOLD ▲', color: '#ffe57f' },
+          ]
+        : [{ label: 'RVOL', value: `${rvol.toFixed(2).replace('.', ',')}x`, color: '#9598a1' }];
+    }
+    case IndicatorId.GOLD_CANDLE_BEAR: {
+      const bar = candles[idx];
+      const rvol = series.rvol20[idx];
+      if (!bar || rvol === null || rvol === undefined) return [];
+      const isGoldBear = bar.close < bar.open && rvol >= INDICATOR_PERIODS.RVOL_EXTREME_THRESHOLD;
+      return isGoldBear
+        ? [
+            { label: 'RVOL', value: `${rvol.toFixed(2).replace('.', ',')}x`, color: '#e040fb' },
+            { value: '★ GOLD ▼', color: '#f5b3ff' },
+          ]
+        : [{ label: 'RVOL', value: `${rvol.toFixed(2).replace('.', ',')}x`, color: '#9598a1' }];
     }
     case IndicatorId.VOLUME: {
       const c = candles[idx];

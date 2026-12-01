@@ -206,6 +206,22 @@ export const INDICATOR_PERIODS = {
   RVOL_EXTREME_THRESHOLD: 2.0,
 } as const;
 
+/** Göreceli hacmi >= 2.0x olan Yükselen Gold Mumlar için parlak altın paleti */
+export const GOLD_CANDLE_STYLE = {
+  BODY: '#f5b800',
+  BORDER: '#ffe57f',
+  WICK: '#ffd54f',
+  GLOW: 'rgba(255, 213, 79, 0.30)',
+} as const;
+
+/** Göreceli hacmi >= 2.0x olan Düşen Gold Mumlar için yüksek kontrastlı eflatun-altın paleti */
+export const GOLD_CANDLE_BEAR_STYLE = {
+  BODY: '#e040fb',
+  BORDER: '#f5b3ff',
+  WICK: '#ea80fc',
+  GLOW: 'rgba(224, 64, 251, 0.28)',
+} as const;
+
 export const INDICATOR_CATEGORY_LABELS: Record<IndicatorCategory, string> = {
   [IndicatorCategory.MOVING_AVERAGE]: 'Hareketli Ortalamalar',
   [IndicatorCategory.OSCILLATOR]: 'Osilatörler & Momentum',
@@ -349,6 +365,56 @@ export const INDICATOR_CATALOG: ReadonlyArray<IndicatorDefinition> = [
     color: '#34d399',
     keywords: ['fvg', 'fair value gap', 'gap', 'smc', 'imbalance', 'boşluk'],
   },
+  {
+    id: IndicatorId.GOLD_CANDLE,
+    name: 'Gold Mum - Yükselen (RVOL ≥ 2x)',
+    shortName: 'Gold Mum ▲',
+    description:
+      'Göreceli hacmi (RVOL) 2.0x ve üzeri olan yeşil yükseliş mumlarını parlak altın sarısı renkte boyar',
+    paramsLabel: 'Yükselen · ≥ 2x',
+    category: IndicatorCategory.VOLUME,
+    placement: 'overlay',
+    color: '#f5b800',
+    keywords: [
+      'gold',
+      'gold mum',
+      'yükselen',
+      'yukselen',
+      'yeşil',
+      'yesil',
+      'altın mum',
+      'rvol',
+      'göreceli hacim',
+      'hacim',
+      '2x',
+      'barcolor',
+    ],
+  },
+  {
+    id: IndicatorId.GOLD_CANDLE_BEAR,
+    name: 'Gold Mum - Düşen (RVOL ≥ 2x)',
+    shortName: 'Gold Mum ▼',
+    description:
+      'Göreceli hacmi (RVOL) 2.0x ve üzeri olan kırmızı düşüş mumlarını parlak eflatun renkte boyar',
+    paramsLabel: 'Düşen · ≥ 2x',
+    category: IndicatorCategory.VOLUME,
+    placement: 'overlay',
+    color: '#e040fb',
+    keywords: [
+      'gold',
+      'gold mum',
+      'düşen',
+      'dusen',
+      'kırmızı',
+      'kirmizi',
+      'satış',
+      'rvol',
+      'göreceli hacim',
+      'hacim',
+      '2x',
+      'barcolor',
+    ],
+  },
   // --- ALT PANEL (SUBPANE) ---
   {
     id: IndicatorId.VOLUME,
@@ -482,6 +548,8 @@ export const DEFAULT_FAVORITE_INDICATORS: ReadonlyArray<IndicatorId> = [
   IndicatorId.BOLLINGER,
   IndicatorId.SUPERTREND,
   IndicatorId.FVG,
+  IndicatorId.GOLD_CANDLE,
+  IndicatorId.GOLD_CANDLE_BEAR,
   IndicatorId.VOLUME,
   IndicatorId.RVOL,
   IndicatorId.RSI14,

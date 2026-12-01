@@ -8,6 +8,8 @@
 
 import {
   CHART_LIMITS,
+  GOLD_CANDLE_BEAR_STYLE,
+  GOLD_CANDLE_STYLE,
   INDICATOR_MAP,
   INDICATOR_PERIODS,
   TIMEFRAME_SPECS,
@@ -210,6 +212,10 @@ export function renderTradingChart(params: RenderChartParams): void {
   const visiblePineOverlays = pineOutputs.filter(
     (s) => s.overlay && s.visible && s.diagnostics.every((d) => d.severity !== 'error')
   );
+  // Mimar Notu: TradingView standardında overlay=false olan scriptler dahi barcolor() ile ana mumları boyayabilir.
+  const visiblePineBarColorScripts = pineOutputs.filter(
+    (s) => s.visible && s.barcolors.length > 0 && s.diagnostics.every((d) => d.severity !== 'error')
+  );
   const pineById = new Map<string, PineCompiledScript>();
   for (const s of pineOutputs) {
     pineById.set(s.scriptId, s);
@@ -375,6 +381,69 @@ export function renderTradingChart(params: RenderChartParams): void {
       chartStyle === ChartStyle.AREA
     );
   } else {
+    const goldBullVisible = isVisible(IndicatorId.GOLD_CANDLE);
+    const goldBearVisible = isVisible(IndicatorId.GOLD_CANDLE_BEAR);
+    const hasBarColorOverrides =
+      goldBullVisible || goldBearVisible || visiblePineBarColorScripts.length > 0;
+    const resolveBarColor = hasBarColorOverrides
+      ? (barIndex: number): BarColorOverride | null => {
+          let override: BarColorOverride | null = null;
+          if (goldBullVisible || goldBearVisible) {
+            const bar = candles[barIndex];
+            const rvol = indicatorSeries.rvol20[barIndex];
+            const isHighRvol =
+              bar !== undefined &&
+              rvol !== null &&
+              rvol !== undefined &&
+              Number.isFinite(rvol) &&
+              rvol >= INDICATOR_PERIODS.RVOL_EXTREME_THRESHOLD;
+            if (isHighRvol) {
+              if (goldBullVisible && bar.close > bar.open) {
+                override = {
+                  body: GOLD_CANDLE_STYLE.BODY,
+                  wick: GOLD_CANDLE_STYLE.WICK,
+                  border: GOLD_CANDLE_STYLE.BORDER,
+                  glow: GOLD_CANDLE_STYLE.GLOW,
+                };
+              } else if (goldBearVisible && bar.close < bar.open) {
+                override = {
+                  body: GOLD_CANDLE_BEAR_STYLE.BODY,
+                  wick: GOLD_CANDLE_BEAR_STYLE.WICK,
+                  border: GOLD_CANDLE_BEAR_STYLE.BORDER,
+                  glow: GOLD_CANDLE_BEAR_STYLE.GLOW,
+                };
+              }
+            }
+          }
+          // Pine Script barcolor() çıktıları son eklenen öncelikli olacak şekilde uygulanır
+          for (const script of visiblePineBarColorScripts) {
+            for (const bc of script.barcolors) {
+              const pineColor = bc.colors[barIndex];
+              if (pineColor) {
+                if (isGoldToneHex(pineColor)) {
+                  override = {
+                    body: pineColor,
+                    wick: GOLD_CANDLE_STYLE.WICK,
+                    border: GOLD_CANDLE_STYLE.BORDER,
+                    glow: GOLD_CANDLE_STYLE.GLOW,
+                  };
+                } else if (isGoldBearToneHex(pineColor)) {
+                  override = {
+                    body: pineColor,
+                    wick: GOLD_CANDLE_BEAR_STYLE.WICK,
+                    border: GOLD_CANDLE_BEAR_STYLE.BORDER,
+                    glow: GOLD_CANDLE_BEAR_STYLE.GLOW,
+                  };
+                } else {
+                  override = { body: pineColor, wick: pineColor };
+                }
+              }
+            }
+          }
+          return override;
+        }
+      : null;
+
     drawCandlesticks(
       ctx,
       candles,
@@ -384,7 +453,8 @@ export function renderTradingChart(params: RenderChartParams): void {
       layout.mainPane,
       minPrice,
       maxPrice,
-      chartStyle === ChartStyle.HOLLOW
+      chartStyle === ChartStyle.HOLLOW,
+      resolveBarColor
     );
   }
 
@@ -787,6 +857,42 @@ function drawMainGrid(
   ctx.stroke();
 }
 
+interface BarColorOverride {
+  readonly body: string;
+  readonly wick: string;
+  readonly border?: string;
+  readonly glow?: string;
+}
+
+const GOLD_HEX_SET = new Set([
+  '#f5b800',
+  '#ffd700',
+  '#ffd54f',
+  '#fbbf24',
+  '#f59e0b',
+  '#eab308',
+  '#facc15',
+  'gold',
+]);
+
+const GOLD_BEAR_HEX_SET = new Set([
+  '#e040fb',
+  '#d946ef',
+  '#ea80fc',
+  '#c026d3',
+  '#ec4899',
+  'fuchsia',
+  'magenta',
+]);
+
+function isGoldToneHex(color: string): boolean {
+  return GOLD_HEX_SET.has(color.trim().toLowerCase());
+}
+
+function isGoldBearToneHex(color: string): boolean {
+  return GOLD_BEAR_HEX_SET.has(color.trim().toLowerCase());
+}
+
 function drawCandlesticks(
   ctx: CanvasRenderingContext2D,
   candles: ReadonlyArray<Candle>,
@@ -796,7 +902,8 @@ function drawCandlesticks(
   pane: PanelRect,
   minPrice: number,
   maxPrice: number,
-  hollowBull: boolean
+  hollowBull: boolean,
+  resolveBarColor: ((barIndex: number) => BarColorOverride | null) | null
 ): void {
   const candleWidth = Math.max(1, Math.floor(viewport.candleSpacing * 0.72));
   const halfWidth = Math.floor(candleWidth / 2);
@@ -812,16 +919,30 @@ function drawCandlesticks(
     const lowY = priceToY(c.low, minPrice, maxPrice, pane, viewport.logScale);
 
     const isBull = c.close >= c.open;
-    const color = isBull ? TV_COLORS.BULL : TV_COLORS.BEAR;
+    const defaultColor = isBull ? TV_COLORS.BULL : TV_COLORS.BEAR;
+    const override = resolveBarColor ? resolveBarColor(i) : null;
+    const bodyColor = override ? override.body : defaultColor;
+    const wickColor = override ? override.wick : defaultColor;
 
     const bodyTop = Math.round(Math.min(openY, closeY));
     const bodyBottom = Math.round(Math.max(openY, closeY));
     const bodyHeight = Math.max(1, bodyBottom - bodyTop);
 
-    ctx.strokeStyle = color;
+    // Gold Mum vurgusu için hafif dış parlama halesi (yüksek hacimli mumları anında öne çıkarır)
+    if (override?.glow && candleWidth >= 3) {
+      ctx.fillStyle = override.glow;
+      ctx.fillRect(
+        centerX - halfWidth - 1,
+        bodyTop - 1,
+        candleWidth + 2,
+        bodyHeight + 2
+      );
+    }
+
+    ctx.strokeStyle = wickColor;
     ctx.lineWidth = 1;
 
-    if (hollowBull && isBull && candleWidth >= 4) {
+    if (hollowBull && isBull && candleWidth >= 4 && !override?.border) {
       // İçi boş yükseliş mumu: fitilleri gövdenin içinden geçirme
       ctx.beginPath();
       ctx.moveTo(wickX, Math.round(highY));
@@ -830,6 +951,7 @@ function drawCandlesticks(
       ctx.lineTo(wickX, Math.round(lowY));
       ctx.stroke();
 
+      ctx.strokeStyle = bodyColor;
       ctx.strokeRect(
         centerX - halfWidth + 0.5,
         bodyTop + 0.5,
@@ -842,11 +964,21 @@ function drawCandlesticks(
       ctx.lineTo(wickX, Math.round(lowY));
       ctx.stroke();
 
-      ctx.fillStyle = color;
+      ctx.fillStyle = bodyColor;
       if (candleWidth <= 2) {
         ctx.fillRect(centerX, bodyTop, 1, bodyHeight);
       } else {
         ctx.fillRect(centerX - halfWidth, bodyTop, candleWidth, bodyHeight);
+        if (override?.border && candleWidth >= 4) {
+          ctx.strokeStyle = override.border;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(
+            centerX - halfWidth + 0.5,
+            bodyTop + 0.5,
+            Math.max(1, candleWidth - 1),
+            Math.max(1, bodyHeight - 1)
+          );
+        }
       }
     }
   }

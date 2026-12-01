@@ -9,6 +9,7 @@ import {
   Activity,
   BarChart3,
   Check,
+  Code2,
   Eye,
   EyeOff,
   Layers,
@@ -42,6 +43,7 @@ interface IndicatorsModalProps {
   readonly onRemoveIndicator: (id: IndicatorId) => void;
   readonly onClearAllIndicators: () => void;
   readonly onToggleFavorite: (id: IndicatorId) => void;
+  readonly onOpenInPineEditor?: (id: IndicatorId) => void;
 }
 
 export function IndicatorsModal({
@@ -54,6 +56,7 @@ export function IndicatorsModal({
   onRemoveIndicator,
   onClearAllIndicators,
   onToggleFavorite,
+  onOpenInPineEditor,
 }: IndicatorsModalProps) {
   const [section, setSection] = useState<SidebarSection>('all');
   const [placementFilter, setPlacementFilter] = useState<PlacementFilter>('all');
@@ -374,6 +377,24 @@ export function IndicatorsModal({
                         className="flex items-center gap-1.5 shrink-0"
                         onClick={(e) => e.stopPropagation()}
                       >
+                        {(def.id === IndicatorId.GOLD_CANDLE ||
+                          def.id === IndicatorId.GOLD_CANDLE_BEAR) &&
+                          onOpenInPineEditor && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenInPineEditor(def.id)}
+                              title={`${def.name} kodunu Pine Editörde aç ve derle`}
+                              className={`h-7 px-2 rounded text-[11px] font-medium flex items-center gap-1 border transition-colors cursor-pointer ${
+                                def.id === IndicatorId.GOLD_CANDLE
+                                  ? 'bg-[#f5b800]/15 text-[#ffd54f] hover:bg-[#f5b800]/25 border-[#f5b800]/30'
+                                  : 'bg-[#e040fb]/15 text-[#f5b3ff] hover:bg-[#e040fb]/25 border-[#e040fb]/30'
+                              }`}
+                            >
+                              <Code2 className="w-3.5 h-3.5" />
+                              <span>Pine</span>
+                            </button>
+                          )}
+
                         <span className="hidden sm:inline text-[10px] text-[#787b86] px-1.5 py-0.5 rounded bg-[#131722] border border-[#2a2e39]">
                           {def.placement === 'overlay' ? 'Üst Katman' : 'Alt Panel'}
                         </span>
