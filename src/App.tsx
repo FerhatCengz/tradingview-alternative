@@ -11,10 +11,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlignJustify,
-  ArrowDownRight,
   ArrowLeftToLine,
   ArrowRightToLine,
-  ArrowUpRight,
+  ArrowUpDown,
   BarChart2,
   Brush,
   Calendar,
@@ -56,7 +55,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { DrawingTextModal } from './components/DrawingTextModal';
+import { DrawingTextModal, PositionSettingsPayload } from './components/DrawingTextModal';
 import { GoToDateModal } from './components/GoToDateModal';
 import { IndicatorsModal } from './components/IndicatorsModal';
 import { LayoutSelectorMenu } from './components/LayoutSelectorMenu';
@@ -73,6 +72,7 @@ import {
   CHART_LIMITS,
   CHART_STYLE_LABELS,
   DEFAULT_BIST_STOCKS,
+  DEFAULT_POSITION_OPTIONS,
   DEFAULT_TOOL_COLOR,
   DRAWING_COLORS,
   INDICATOR_MAP,
@@ -84,6 +84,7 @@ import {
   RangePreset,
   REPLAY_MIN_VISIBLE_BARS,
   REPLAY_SPEED_OPTIONS,
+  RR_RATIO_PRESETS,
   STROKE_WIDTHS,
   TIMEFRAME_ORDER,
   TIMEFRAME_SPECS,
@@ -312,6 +313,30 @@ function VerticalLineIcon({ className }: { className?: string }) {
     >
       <line x1="12" y1="3" x2="12" y2="21" />
       <circle cx="12" cy="12" r="2.2" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** Alış Pozisyonu (Long R:R) için TradingView tarzı yeşil üst / kırmızı alt bölge ikonu */
+function LongRRIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <rect x="3" y="3" width="18" height="10" rx="1.2" fill="#26a69a" fillOpacity="0.32" stroke="#26a69a" strokeWidth="1.5" />
+      <rect x="3" y="13" width="18" height="8" rx="1.2" fill="#ef5350" fillOpacity="0.32" stroke="#ef5350" strokeWidth="1.5" />
+      <line x1="2.5" y1="13" x2="21.5" y2="13" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+      <circle cx="6.5" cy="13" r="1.8" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** Satış Pozisyonu (Short R:R) için TradingView tarzı kırmızı üst / yeşil alt bölge ikonu */
+function ShortRRIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <rect x="3" y="3" width="18" height="8" rx="1.2" fill="#ef5350" fillOpacity="0.32" stroke="#ef5350" strokeWidth="1.5" />
+      <rect x="3" y="11" width="18" height="10" rx="1.2" fill="#26a69a" fillOpacity="0.32" stroke="#26a69a" strokeWidth="1.5" />
+      <line x1="2.5" y1="11" x2="21.5" y2="11" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+      <circle cx="6.5" cy="11" r="1.8" fill="currentColor" />
     </svg>
   );
 }
@@ -2594,6 +2619,128 @@ export default function App() {
     [commitDrawings]
   );
 
+  /**
+   * [İŞ MANTIĞI: R:R POZİSYON AYARLARI]
+   * Amaç: Alış/Satış Pozisyonu (R:R) çiziminin Giriş, TP, SL, yön, bakiye ve risk %
+   * değerlerini doğrulanmış ve değişmez (immutable) biçimde günceller.
+   */
+  const handleUpdatePositionSettings = useCallback(
+    (drawingId: string, payload: PositionSettingsPayload) => {
+      if (
+        !Number.isFinite(payload.entryPrice) ||
+        !Number.isFinite(payload.targetPrice) ||
+        !Number.isFinite(payload.stopPrice) ||
+        payload.entryPrice <= 0
+      ) {
+        console.warn('[UYARI] Geçersiz R:R pozisyon fiyatı tespit edildi; güncelleme iptal edildi.');
+        return;
+      }
+
+      commitDrawings((prev) =>
+        prev.map((d) => {
+          if (
+            d.id !== drawingId ||
+            (d.type !== DrawingToolType.LONG_POSITION &&
+              d.type !== DrawingToolType.SHORT_POSITION)
+          ) {
+            return d;
+          }
+          return {
+            ...d,
+            type: payload.type,
+            entryPrice: payload.entryPrice,
+            targetPrice: payload.targetPrice,
+            stopPrice: payload.stopPrice,
+            accountSize: Math.max(100, payload.accountSize),
+            riskPercent: Math.min(100, Math.max(0.05, payload.riskPercent)),
+            showStats: payload.showStats,
+            color: DEFAULT_TOOL_COLOR[payload.type],
+          };
+        })
+      );
+      showShortcutToast(
+        `${payload.type === DrawingToolType.LONG_POSITION ? 'Long' : 'Short'} R:R ayarları güncellendi`
+      );
+    },
+    [commitDrawings, showShortcutToast]
+  );
+
+  /** Mevcut giriş ve stop mesafesini koruyarak hedefi (TP) seçilen 1:X R:R oranına ayarlar */
+  const handleApplyPositionRatio = useCallback(
+    (drawingId: string, ratio: number) => {
+      if (!Number.isFinite(ratio) || ratio <= 0) return;
+
+      commitDrawings((prev) =>
+        prev.map((d) => {
+          if (
+            d.id !== drawingId ||
+            (d.type !== DrawingToolType.LONG_POSITION &&
+              d.type !== DrawingToolType.SHORT_POSITION)
+          ) {
+            return d;
+          }
+          const isLong = d.type === DrawingToolType.LONG_POSITION;
+          const risk = Math.abs(d.entryPrice - d.stopPrice);
+          const safeRisk = risk > 0.0001 ? risk : Math.max(0.01, d.entryPrice * 0.015);
+          const nextStop = isLong
+            ? Math.max(0.0001, d.entryPrice - safeRisk)
+            : d.entryPrice + safeRisk;
+          const nextTarget = isLong
+            ? d.entryPrice + safeRisk * ratio
+            : Math.max(0.0001, d.entryPrice - safeRisk * ratio);
+          return {
+            ...d,
+            stopPrice: nextStop,
+            targetPrice: nextTarget,
+          };
+        })
+      );
+      showShortcutToast(`R:R hedefi 1:${ratio} oranına ayarlandı`);
+    },
+    [commitDrawings, showShortcutToast]
+  );
+
+  /** Pozisyonu giriş fiyatı etrafında simetrik olarak Long ↔ Short yönüne çevirir */
+  const handleFlipPositionDirection = useCallback(
+    (drawingId: string) => {
+      let nextLabel = '';
+      commitDrawings((prev) =>
+        prev.map((d) => {
+          if (
+            d.id !== drawingId ||
+            (d.type !== DrawingToolType.LONG_POSITION &&
+              d.type !== DrawingToolType.SHORT_POSITION)
+          ) {
+            return d;
+          }
+          const nextType =
+            d.type === DrawingToolType.LONG_POSITION
+              ? DrawingToolType.SHORT_POSITION
+              : DrawingToolType.LONG_POSITION;
+          const isNextLong = nextType === DrawingToolType.LONG_POSITION;
+          const riskDist = Math.max(0.0001, Math.abs(d.entryPrice - d.stopPrice));
+          const rewardDist = Math.max(0.0001, Math.abs(d.targetPrice - d.entryPrice));
+          nextLabel = isNextLong ? 'Alış (Long R:R)' : 'Satış (Short R:R)';
+          return {
+            ...d,
+            type: nextType,
+            targetPrice: isNextLong
+              ? d.entryPrice + rewardDist
+              : Math.max(0.0001, d.entryPrice - rewardDist),
+            stopPrice: isNextLong
+              ? Math.max(0.0001, d.entryPrice - riskDist)
+              : d.entryPrice + riskDist,
+            color: DEFAULT_TOOL_COLOR[nextType],
+          };
+        })
+      );
+      if (nextLabel) {
+        showShortcutToast(`Pozisyon yönü çevrildi: ${nextLabel}`);
+      }
+    },
+    [commitDrawings, showShortcutToast]
+  );
+
   const cloneDrawingById = useCallback(
     (targetId: string) => {
       const found = projectedDrawings.find((d) => d.id === targetId);
@@ -3082,7 +3229,19 @@ export default function App() {
           handleAltWQuickWatchlist();
           return;
         }
-        if (matchesShortcutKey(e, 'KeyL', 'l', ['¬', 'Ò'])) {
+        if (e.shiftKey && !e.altKey && matchesShortcutKey(e, 'KeyL', 'l', ['¬', 'Ò'])) {
+          e.preventDefault();
+          e.stopPropagation();
+          activateTool(DrawingToolType.LONG_POSITION, 'Alış Pozisyonu · Long R:R (Shift+L)');
+          return;
+        }
+        if (e.shiftKey && !e.altKey && matchesShortcutKey(e, 'KeyS', 's', ['ß', 'ş', 'Ş'])) {
+          e.preventDefault();
+          e.stopPropagation();
+          activateTool(DrawingToolType.SHORT_POSITION, 'Satış Pozisyonu · Short R:R (Shift+S)');
+          return;
+        }
+        if (e.altKey && matchesShortcutKey(e, 'KeyL', 'l', ['¬', 'Ò'])) {
           e.preventDefault();
           e.stopPropagation();
           setViewport((prev) => {
@@ -3935,6 +4094,9 @@ export default function App() {
             entryPrice,
             targetPrice,
             stopPrice,
+            accountSize: DEFAULT_POSITION_OPTIONS.accountSize,
+            riskPercent: DEFAULT_POSITION_OPTIONS.riskPercent,
+            showStats: DEFAULT_POSITION_OPTIONS.showStats,
             color: DEFAULT_TOOL_COLOR[activeTool],
             lineWidth: 1,
             lineStyle: LineStyle.SOLID,
@@ -4595,10 +4757,10 @@ export default function App() {
       return 'Fırça (9): Grafik üzerinde serbest çizim yapmak için basılı tutup sürükleyin';
     }
     if (activeTool === DrawingToolType.LONG_POSITION) {
-      return 'Alış Pozisyonu (Long): Giriş fiyatına tıklayın, TP/SL tutamaçlarını sürükleyin';
+      return 'Alış Pozisyonu · Long R:R (Shift+L): Giriş noktasına tıklayın, TP/SL sürükleyin veya çift tıklayıp R:R hesaplayın';
     }
     if (activeTool === DrawingToolType.SHORT_POSITION) {
-      return 'Satış Pozisyonu (Short): Giriş fiyatına tıklayın, TP/SL tutamaçlarını sürükleyin';
+      return 'Satış Pozisyonu · Short R:R (Shift+S): Giriş noktasına tıklayın, TP/SL sürükleyin veya çift tıklayıp R:R hesaplayın';
     }
     if (activeTool === DrawingToolType.TEXT) {
       return 'Metin Notu: Not eklemek için grafiğe tıklayın (Herhangi bir çizimi seçip doğrudan yazarak da Hızlı Metin ekleyebilirsiniz)';
@@ -4623,8 +4785,8 @@ export default function App() {
       { tool: DrawingToolType.FIBONACCI, icon: <AlignJustify className="w-4 h-4" /> },
       { tool: DrawingToolType.RECTANGLE, icon: <Square className="w-4 h-4" /> },
       { tool: DrawingToolType.BRUSH, icon: <Brush className="w-4 h-4" /> },
-      { tool: DrawingToolType.LONG_POSITION, icon: <ArrowUpRight className="w-4 h-4" /> },
-      { tool: DrawingToolType.SHORT_POSITION, icon: <ArrowDownRight className="w-4 h-4" /> },
+      { tool: DrawingToolType.LONG_POSITION, icon: <LongRRIcon className="w-4 h-4" /> },
+      { tool: DrawingToolType.SHORT_POSITION, icon: <ShortRRIcon className="w-4 h-4" /> },
       { tool: DrawingToolType.TEXT, icon: <Type className="w-4 h-4" /> },
       { tool: DrawingToolType.MEASURE, icon: <Ruler className="w-4 h-4" /> },
     ],
@@ -5822,12 +5984,18 @@ export default function App() {
                   title={
                     selectedDrawing.type === DrawingToolType.FIBONACCI
                       ? 'Fibonacci uzatma, seviye ve metin ayarları (Çift tık)'
-                      : 'Metin ayarları, hizalama, boyut ve kalın/italik (Çift tık)'
+                      : selectedDrawing.type === DrawingToolType.LONG_POSITION ||
+                          selectedDrawing.type === DrawingToolType.SHORT_POSITION
+                        ? 'R:R, Giriş/TP/SL ve Pozisyon Büyüklüğü hesaplayıcısı (Çift tık)'
+                        : 'Metin ayarları, hizalama, boyut ve kalın/italik (Çift tık)'
                   }
                   aria-label={
                     selectedDrawing.type === DrawingToolType.FIBONACCI
                       ? 'Fibonacci ayarları'
-                      : 'Metin ayarları'
+                      : selectedDrawing.type === DrawingToolType.LONG_POSITION ||
+                          selectedDrawing.type === DrawingToolType.SHORT_POSITION
+                        ? 'R:R ve Pozisyon ayarları'
+                        : 'Metin ayarları'
                   }
                   className="w-6 h-6 rounded flex items-center justify-center text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors cursor-pointer"
                 >
@@ -5889,6 +6057,54 @@ export default function App() {
                       }`}
                     >
                       <ArrowLeftToLine className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
+
+                {(selectedDrawing.type === DrawingToolType.LONG_POSITION ||
+                  selectedDrawing.type === DrawingToolType.SHORT_POSITION) && (
+                  <>
+                    <div className="h-4 w-px bg-[#2a2e39]" />
+                    <div className="flex items-center gap-0.5">
+                      {RR_RATIO_PRESETS.filter((r) => r !== 1.5).map((ratio) => {
+                        const risk = Math.abs(
+                          selectedDrawing.entryPrice - selectedDrawing.stopPrice
+                        );
+                        const reward = Math.abs(
+                          selectedDrawing.targetPrice - selectedDrawing.entryPrice
+                        );
+                        const currentRR = risk > 0.0001 ? reward / risk : 0;
+                        const isActiveRatio = Math.abs(currentRR - ratio) < 0.04;
+                        return (
+                          <button
+                            key={ratio}
+                            type="button"
+                            onClick={() => handleApplyPositionRatio(selectedDrawing.id, ratio)}
+                            title={`Hedefi 1:${ratio} Risk/Ödül oranına ayarla`}
+                            className={`h-6 px-1.5 rounded text-[11px] font-mono transition-colors whitespace-nowrap cursor-pointer ${
+                              isActiveRatio
+                                ? 'bg-[#2962ff] text-white font-semibold'
+                                : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                            }`}
+                          >
+                            1:{ratio}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleFlipPositionDirection(selectedDrawing.id)}
+                      title="Pozisyon yönünü ters çevir (Long ↔ Short)"
+                      aria-label="Long ve Short yönünü ters çevir"
+                      className="h-6 px-1.5 rounded text-[11px] flex items-center gap-1 text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <ArrowUpDown className="w-3 h-3" />
+                      <span>
+                        {selectedDrawing.type === DrawingToolType.LONG_POSITION
+                          ? 'Short Yap'
+                          : 'Long Yap'}
+                      </span>
                     </button>
                   </>
                 )}
@@ -5966,48 +6182,96 @@ export default function App() {
                       const ctxDrawing = projectedDrawings.find(
                         (d) => d.id === contextMenu.targetDrawingId
                       );
-                      if (ctxDrawing?.type !== DrawingToolType.FIBONACCI) return null;
-                      return (
-                        <>
-                          <ContextMenuItem
-                            label="Çizgileri Sağa Uzat"
-                            shortcut={ctxDrawing.extendRight ? '✓ Açık' : 'Kapalı'}
-                            onClick={() => {
-                              const nextVal = !ctxDrawing.extendRight;
-                              handleUpdateFibonacciStyle(
-                                ctxDrawing.id,
-                                { extendRight: nextVal },
-                                true
-                              );
-                              showShortcutToast(
-                                nextVal
-                                  ? 'Fibonacci çizgileri sağa uzatıldı'
-                                  : 'Fibonacci sağa uzatma kapatıldı'
-                              );
-                              setContextMenu(null);
-                            }}
-                          />
-                          <ContextMenuItem
-                            label="Çizgileri Sola Uzat"
-                            shortcut={ctxDrawing.extendLeft ? '✓ Açık' : 'Kapalı'}
-                            onClick={() => {
-                              const nextVal = !ctxDrawing.extendLeft;
-                              handleUpdateFibonacciStyle(
-                                ctxDrawing.id,
-                                { extendLeft: nextVal },
-                                true
-                              );
-                              showShortcutToast(
-                                nextVal
-                                  ? 'Fibonacci çizgileri sola uzatıldı'
-                                  : 'Fibonacci sola uzatma kapatıldı'
-                              );
-                              setContextMenu(null);
-                            }}
-                          />
-                          <div className="my-1 border-t border-[#2a2e39]" />
-                        </>
-                      );
+                      if (ctxDrawing?.type === DrawingToolType.FIBONACCI) {
+                        return (
+                          <>
+                            <ContextMenuItem
+                              label="Çizgileri Sağa Uzat"
+                              shortcut={ctxDrawing.extendRight ? '✓ Açık' : 'Kapalı'}
+                              onClick={() => {
+                                const nextVal = !ctxDrawing.extendRight;
+                                handleUpdateFibonacciStyle(
+                                  ctxDrawing.id,
+                                  { extendRight: nextVal },
+                                  true
+                                );
+                                showShortcutToast(
+                                  nextVal
+                                    ? 'Fibonacci çizgileri sağa uzatıldı'
+                                    : 'Fibonacci sağa uzatma kapatıldı'
+                                );
+                                setContextMenu(null);
+                              }}
+                            />
+                            <ContextMenuItem
+                              label="Çizgileri Sola Uzat"
+                              shortcut={ctxDrawing.extendLeft ? '✓ Açık' : 'Kapalı'}
+                              onClick={() => {
+                                const nextVal = !ctxDrawing.extendLeft;
+                                handleUpdateFibonacciStyle(
+                                  ctxDrawing.id,
+                                  { extendLeft: nextVal },
+                                  true
+                                );
+                                showShortcutToast(
+                                  nextVal
+                                    ? 'Fibonacci çizgileri sola uzatıldı'
+                                    : 'Fibonacci sola uzatma kapatıldı'
+                                );
+                                setContextMenu(null);
+                              }}
+                            />
+                            <div className="my-1 border-t border-[#2a2e39]" />
+                          </>
+                        );
+                      }
+                      if (
+                        ctxDrawing?.type === DrawingToolType.LONG_POSITION ||
+                        ctxDrawing?.type === DrawingToolType.SHORT_POSITION
+                      ) {
+                        return (
+                          <>
+                            <ContextMenuItem
+                              label="R:R & Pozisyon Hesaplayıcı..."
+                              shortcut="Çift Tık"
+                              onClick={() => {
+                                setTextModalDrawingId(ctxDrawing.id);
+                                setContextMenu(null);
+                              }}
+                            />
+                            <ContextMenuItem
+                              label="1:2 R:R Hedefi Uygula"
+                              shortcut="1:2"
+                              onClick={() => {
+                                handleApplyPositionRatio(ctxDrawing.id, 2);
+                                setContextMenu(null);
+                              }}
+                            />
+                            <ContextMenuItem
+                              label="1:3 R:R Hedefi Uygula"
+                              shortcut="1:3"
+                              onClick={() => {
+                                handleApplyPositionRatio(ctxDrawing.id, 3);
+                                setContextMenu(null);
+                              }}
+                            />
+                            <ContextMenuItem
+                              label={
+                                ctxDrawing.type === DrawingToolType.LONG_POSITION
+                                  ? 'Satış Pozisyonuna Çevir (Short)'
+                                  : 'Alış Pozisyonuna Çevir (Long)'
+                              }
+                              shortcut="Ters"
+                              onClick={() => {
+                                handleFlipPositionDirection(ctxDrawing.id);
+                                setContextMenu(null);
+                              }}
+                            />
+                            <div className="my-1 border-t border-[#2a2e39]" />
+                          </>
+                        );
+                      }
+                      return null;
                     })()}
                     <ContextMenuItem
                       label="Hızlı Metin Ekle / Düzenle"
@@ -6669,6 +6933,8 @@ export default function App() {
       {/* ÇİZİM STİL & METİN AYARLARI PENCERESİ (TRADINGVIEW STİLİ) */}
       <DrawingTextModal
         drawing={textModalDrawing}
+        currencySymbol={stockMeta.currencySymbol}
+        priceDecimals={stockMeta.decimals}
         onClose={() => setTextModalDrawingId(null)}
         onSaveLabel={handleSaveDrawingLabel}
         onSaveTextDrawing={handleSaveTextDrawing}
@@ -6676,6 +6942,7 @@ export default function App() {
           handleUpdateFibonacciStyle(drawingId, style, applyAsDefault);
           showShortcutToast('Fibonacci ayarları güncellendi');
         }}
+        onSavePositionSettings={handleUpdatePositionSettings}
       />
 
       {/* TARİHE GİT PENCERESİ (TRADINGVIEW ⌥G / ALT+G) */}

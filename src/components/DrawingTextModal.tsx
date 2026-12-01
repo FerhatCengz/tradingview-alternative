@@ -19,8 +19,11 @@ import {
 import {
   DEFAULT_FIBONACCI_ENABLED_LEVELS,
   DEFAULT_FIBONACCI_STYLE_OPTIONS,
+  DEFAULT_POSITION_OPTIONS,
   DRAWING_COLORS,
   FIBONACCI_LEVELS,
+  RISK_PERCENT_PRESETS,
+  RR_RATIO_PRESETS,
   TEXT_FONT_SIZES,
 } from '../constants/market';
 import {
@@ -29,6 +32,7 @@ import {
   DrawingToolType,
   FibonacciLabelPosition,
   FibonacciStyleOptions,
+  PositionStyleOptions,
   TextHorizontalAlign,
   TextVerticalAlign,
 } from '../types/chart';
@@ -45,14 +49,23 @@ const DRAWING_TYPE_TITLES: Record<DrawingToolType, string> = {
   [DrawingToolType.FIBONACCI]: 'Fibonacci düzeltmesi',
   [DrawingToolType.RECTANGLE]: 'Dikdörtgen',
   [DrawingToolType.BRUSH]: 'Fırça çizimi',
-  [DrawingToolType.LONG_POSITION]: 'Alış pozisyonu',
-  [DrawingToolType.SHORT_POSITION]: 'Satış pozisyonu',
+  [DrawingToolType.LONG_POSITION]: 'Alış pozisyonu (Long R:R)',
+  [DrawingToolType.SHORT_POSITION]: 'Satış pozisyonu (Short R:R)',
   [DrawingToolType.TEXT]: 'Metin notu',
   [DrawingToolType.MEASURE]: 'Ölçüm',
 };
 
+export interface PositionSettingsPayload extends Required<PositionStyleOptions> {
+  readonly type: DrawingToolType.LONG_POSITION | DrawingToolType.SHORT_POSITION;
+  readonly entryPrice: number;
+  readonly targetPrice: number;
+  readonly stopPrice: number;
+}
+
 export interface DrawingTextModalProps {
   readonly drawing: DrawingObject | null;
+  readonly currencySymbol?: string;
+  readonly priceDecimals?: number;
   readonly onClose: () => void;
   readonly onSaveLabel: (drawingId: string, label: DrawingLabel | undefined) => void;
   readonly onSaveTextDrawing: (
@@ -70,19 +83,29 @@ export interface DrawingTextModalProps {
     style: Required<FibonacciStyleOptions>,
     applyAsDefault: boolean
   ) => void;
+  readonly onSavePositionSettings?: (
+    drawingId: string,
+    payload: PositionSettingsPayload
+  ) => void;
 }
 
-type ModalTab = 'style' | 'text';
+type ModalTab = 'style' | 'position' | 'text';
 
 export function DrawingTextModal({
   drawing,
+  currencySymbol = '₺',
+  priceDecimals = 2,
   onClose,
   onSaveLabel,
   onSaveTextDrawing,
   onSaveFibonacciStyle,
+  onSavePositionSettings,
 }: DrawingTextModalProps) {
   const isStandaloneText = drawing?.type === DrawingToolType.TEXT;
   const isFibonacci = drawing?.type === DrawingToolType.FIBONACCI;
+  const isPosition =
+    drawing?.type === DrawingToolType.LONG_POSITION ||
+    drawing?.type === DrawingToolType.SHORT_POSITION;
 
   const [activeTab, setActiveTab] = useState<ModalTab>('text');
 
@@ -108,12 +131,34 @@ export function DrawingTextModal({
   );
   const [applyFibAsDefault, setApplyFibAsDefault] = useState<boolean>(true);
 
+  // R:R / Pozisyon sekmesi durumları
+  const [posDirection, setPosDirection] = useState<
+    DrawingToolType.LONG_POSITION | DrawingToolType.SHORT_POSITION
+  >(DrawingToolType.LONG_POSITION);
+  const [posEntry, setPosEntry] = useState<string>('');
+  const [posTarget, setPosTarget] = useState<string>('');
+  const [posStop, setPosStop] = useState<string>('');
+  const [posAccountSize, setPosAccountSize] = useState<string>(
+    String(DEFAULT_POSITION_OPTIONS.accountSize)
+  );
+  const [posRiskPercent, setPosRiskPercent] = useState<string>(
+    String(DEFAULT_POSITION_OPTIONS.riskPercent)
+  );
+  const [posShowStats, setPosShowStats] = useState<boolean>(DEFAULT_POSITION_OPTIONS.showStats);
+
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (!drawing) return;
     setColorPickerOpen(false);
-    setActiveTab(drawing.type === DrawingToolType.FIBONACCI ? 'style' : 'text');
+    setActiveTab(
+      drawing.type === DrawingToolType.FIBONACCI
+        ? 'style'
+        : drawing.type === DrawingToolType.LONG_POSITION ||
+            drawing.type === DrawingToolType.SHORT_POSITION
+          ? 'position'
+          : 'text'
+    );
 
     if (drawing.type === DrawingToolType.TEXT) {
       setText(drawing.text);
@@ -150,6 +195,30 @@ export function DrawingTextModal({
           : [...DEFAULT_FIBONACCI_ENABLED_LEVELS]
       );
       setApplyFibAsDefault(true);
+    } else if (
+      drawing.type === DrawingToolType.LONG_POSITION ||
+      drawing.type === DrawingToolType.SHORT_POSITION
+    ) {
+      const dec = Math.max(2, Math.min(6, priceDecimals));
+      setPosDirection(drawing.type);
+      setPosEntry(drawing.entryPrice.toFixed(dec));
+      setPosTarget(drawing.targetPrice.toFixed(dec));
+      setPosStop(drawing.stopPrice.toFixed(dec));
+      setPosAccountSize(
+        String(
+          typeof drawing.accountSize === 'number' && drawing.accountSize > 0
+            ? drawing.accountSize
+            : DEFAULT_POSITION_OPTIONS.accountSize
+        )
+      );
+      setPosRiskPercent(
+        String(
+          typeof drawing.riskPercent === 'number' && drawing.riskPercent > 0
+            ? drawing.riskPercent
+            : DEFAULT_POSITION_OPTIONS.riskPercent
+        )
+      );
+      setPosShowStats(drawing.showStats !== false);
     } else {
       window.setTimeout(() => {
         textareaRef.current?.focus();
@@ -157,7 +226,7 @@ export function DrawingTextModal({
         textareaRef.current?.setSelectionRange(len, len);
       }, 20);
     }
-  }, [drawing]);
+  }, [drawing, priceDecimals]);
 
   useEffect(() => {
     if (!drawing || activeTab !== 'text') return;
@@ -192,6 +261,45 @@ export function DrawingTextModal({
     setFibEnabledLevels([...DEFAULT_FIBONACCI_ENABLED_LEVELS]);
   };
 
+  const parseNum = (raw: string, fallback: number): number => {
+    const normalized = raw.replace(',', '.').trim();
+    const parsed = Number(normalized);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  };
+
+  const applyPosRatioPreset = (ratio: number) => {
+    if (!isPosition) return;
+    const dec = Math.max(2, Math.min(6, priceDecimals));
+    const entryVal = parseNum(posEntry, drawing.entryPrice);
+    const stopVal = parseNum(posStop, drawing.stopPrice);
+    const riskSpan = Math.max(0.0001, Math.abs(entryVal - stopVal));
+    const nextTarget =
+      posDirection === DrawingToolType.LONG_POSITION
+        ? entryVal + riskSpan * ratio
+        : Math.max(0.0001, entryVal - riskSpan * ratio);
+    setPosTarget(nextTarget.toFixed(dec));
+  };
+
+  const handleFlipPosDirection = (
+    nextDir: DrawingToolType.LONG_POSITION | DrawingToolType.SHORT_POSITION
+  ) => {
+    if (!isPosition || nextDir === posDirection) return;
+    const dec = Math.max(2, Math.min(6, priceDecimals));
+    const entryVal = parseNum(posEntry, drawing.entryPrice);
+    const targetVal = parseNum(posTarget, drawing.targetPrice);
+    const stopVal = parseNum(posStop, drawing.stopPrice);
+    const rewardSpan = Math.abs(targetVal - entryVal);
+    const riskSpan = Math.abs(entryVal - stopVal);
+    setPosDirection(nextDir);
+    if (nextDir === DrawingToolType.LONG_POSITION) {
+      setPosTarget((entryVal + rewardSpan).toFixed(dec));
+      setPosStop(Math.max(0.0001, entryVal - riskSpan).toFixed(dec));
+    } else {
+      setPosTarget(Math.max(0.0001, entryVal - rewardSpan).toFixed(dec));
+      setPosStop((entryVal + riskSpan).toFixed(dec));
+    }
+  };
+
   const handleSubmit = () => {
     const trimmed = text.trim();
 
@@ -212,6 +320,29 @@ export function DrawingTextModal({
         },
         applyFibAsDefault
       );
+    }
+
+    if (isPosition && onSavePositionSettings) {
+      const entryPrice = parseNum(posEntry, drawing.entryPrice);
+      const rawTarget = parseNum(posTarget, drawing.targetPrice);
+      const rawStop = parseNum(posStop, drawing.stopPrice);
+      const isLong = posDirection === DrawingToolType.LONG_POSITION;
+      const targetPrice = isLong
+        ? Math.max(entryPrice + 0.0001, rawTarget)
+        : Math.max(0.0001, Math.min(entryPrice - 0.0001, rawTarget));
+      const stopPrice = isLong
+        ? Math.max(0.0001, Math.min(entryPrice - 0.0001, rawStop))
+        : Math.max(entryPrice + 0.0001, rawStop);
+
+      onSavePositionSettings(drawing.id, {
+        type: posDirection,
+        entryPrice,
+        targetPrice,
+        stopPrice,
+        accountSize: parseNum(posAccountSize, DEFAULT_POSITION_OPTIONS.accountSize),
+        riskPercent: Math.min(100, Math.max(0.05, parseNum(posRiskPercent, DEFAULT_POSITION_OPTIONS.riskPercent))),
+        showStats: posShowStats,
+      });
     }
 
     if (isStandaloneText) {
@@ -274,7 +405,7 @@ export function DrawingTextModal({
           </button>
         </div>
 
-        {/* Sekme Çizgisi (TradingView "Stil" / "Metin" sekmeleri) */}
+        {/* Sekme Çizgisi (TradingView "Stil" / "R:R / Pozisyon" / "Metin" sekmeleri) */}
         <div className="px-5 border-b border-[#2a2e39] flex items-center gap-5 text-xs">
           {isFibonacci && (
             <button
@@ -287,6 +418,19 @@ export function DrawingTextModal({
               }`}
             >
               Stil
+            </button>
+          )}
+          {isPosition && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('position')}
+              className={`pb-2.5 font-semibold transition-colors cursor-pointer ${
+                activeTab === 'position'
+                  ? 'text-[#f0f3fa] border-b-2 border-[#f0f3fa]'
+                  : 'text-[#787b86] hover:text-[#d1d4dc]'
+              }`}
+            >
+              R:R / Pozisyon
             </button>
           )}
           <button
@@ -303,7 +447,204 @@ export function DrawingTextModal({
         </div>
 
         {/* Gövde */}
-        {isFibonacci && activeTab === 'style' ? (
+        {isPosition && activeTab === 'position' ? (
+          (() => {
+            const entryN = parseNum(posEntry, drawing.entryPrice);
+            const targetN = parseNum(posTarget, drawing.targetPrice);
+            const stopN = parseNum(posStop, drawing.stopPrice);
+            const accN = parseNum(posAccountSize, DEFAULT_POSITION_OPTIONS.accountSize);
+            const riskPctN = Math.min(100, Math.max(0.05, parseNum(posRiskPercent, DEFAULT_POSITION_OPTIONS.riskPercent)));
+            const riskDiff = Math.max(0.00001, Math.abs(entryN - stopN));
+            const rewardDiff = Math.abs(targetN - entryN);
+            const rr = rewardDiff / riskDiff;
+            const riskMoney = (accN * riskPctN) / 100;
+            const qty = riskMoney / riskDiff;
+            const rewardMoney = qty * rewardDiff;
+            const breakevenPct = rr > 0 ? (1 / (1 + rr)) * 100 : 100;
+
+            return (
+              <div className="p-5 space-y-4 max-h-[68vh] overflow-y-auto">
+                {/* Pozisyon Yönü: Alış (Long) / Satış (Short) */}
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleFlipPosDirection(DrawingToolType.LONG_POSITION)}
+                    className={`h-8 rounded-md text-xs font-semibold border transition-colors cursor-pointer ${
+                      posDirection === DrawingToolType.LONG_POSITION
+                        ? 'bg-[#26a69a]/20 border-[#26a69a] text-[#26a69a]'
+                        : 'bg-[#131722] border-[#2a2e39] text-[#b2b5be] hover:text-[#f0f3fa]'
+                    }`}
+                  >
+                    Alış Pozisyonu (Long)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleFlipPosDirection(DrawingToolType.SHORT_POSITION)}
+                    className={`h-8 rounded-md text-xs font-semibold border transition-colors cursor-pointer ${
+                      posDirection === DrawingToolType.SHORT_POSITION
+                        ? 'bg-[#ef5350]/20 border-[#ef5350] text-[#ef5350]'
+                        : 'bg-[#131722] border-[#2a2e39] text-[#b2b5be] hover:text-[#f0f3fa]'
+                    }`}
+                  >
+                    Satış Pozisyonu (Short)
+                  </button>
+                </div>
+
+                {/* Giriş / Hedef (TP) / Stop (SL) Fiyatları */}
+                <div className="grid grid-cols-3 gap-2">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-[#b2b5be]">Giriş Fiyatı</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={posEntry}
+                      onChange={(e) => setPosEntry(e.target.value)}
+                      className="h-8 px-2.5 rounded bg-[#131722] border border-[#434651] font-mono text-xs text-[#f0f3fa] outline-none focus:border-[#2962ff]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-[#26a69a]">Hedef (TP)</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={posTarget}
+                      onChange={(e) => setPosTarget(e.target.value)}
+                      className="h-8 px-2.5 rounded bg-[#131722] border border-[#26a69a]/50 font-mono text-xs text-[#f0f3fa] outline-none focus:border-[#26a69a]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-[#ef5350]">Stop (SL)</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={posStop}
+                      onChange={(e) => setPosStop(e.target.value)}
+                      className="h-8 px-2.5 rounded bg-[#131722] border border-[#ef5350]/50 font-mono text-xs text-[#f0f3fa] outline-none focus:border-[#ef5350]"
+                    />
+                  </label>
+                </div>
+
+                {/* Hızlı R:R Oranı Kısayolları */}
+                <div className="space-y-1.5">
+                  <span className="text-[11px] text-[#787b86]">Hızlı Risk / Ödül Oranı (TP Ayarla)</span>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {RR_RATIO_PRESETS.map((ratio) => {
+                      const isNear = Math.abs(rr - ratio) < 0.06;
+                      return (
+                        <button
+                          key={ratio}
+                          type="button"
+                          onClick={() => applyPosRatioPreset(ratio)}
+                          className={`h-7 rounded font-mono text-[11px] font-semibold border transition-colors cursor-pointer ${
+                            isNear
+                              ? 'bg-[#2962ff] border-[#2962ff] text-white'
+                              : 'bg-[#131722] border-[#2a2e39] text-[#d1d4dc] hover:border-[#434651] hover:text-white'
+                          }`}
+                        >
+                          1:{ratio}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Hesap Büyüklüğü & Risk % */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-[#b2b5be]">
+                      Hesap Büyüklüğü ({currencySymbol})
+                    </span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={posAccountSize}
+                      onChange={(e) => setPosAccountSize(e.target.value)}
+                      className="h-8 px-2.5 rounded bg-[#131722] border border-[#434651] font-mono text-xs text-[#f0f3fa] outline-none focus:border-[#2962ff]"
+                    />
+                  </label>
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] text-[#b2b5be]">İşlem Başı Risk (%)</span>
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={posRiskPercent}
+                        onChange={(e) => setPosRiskPercent(e.target.value)}
+                        className="w-16 h-8 px-2 rounded bg-[#131722] border border-[#434651] font-mono text-xs text-[#f0f3fa] outline-none focus:border-[#2962ff]"
+                      />
+                      <div className="flex items-center gap-1 flex-1">
+                        {RISK_PERCENT_PRESETS.map((pct) => (
+                          <button
+                            key={pct}
+                            type="button"
+                            onClick={() => setPosRiskPercent(String(pct))}
+                            className={`flex-1 h-8 rounded font-mono text-[10px] border transition-colors cursor-pointer ${
+                              Math.abs(riskPctN - pct) < 0.01
+                                ? 'bg-[#2962ff]/25 border-[#2962ff] text-[#60a5fa]'
+                                : 'bg-[#131722] border-[#2a2e39] text-[#9598a1] hover:text-[#f0f3fa]'
+                            }`}
+                          >
+                            %{pct}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Canlı Pozisyon Hesaplama Özeti */}
+                <div className="rounded-md bg-[#131722] border border-[#2a2e39] p-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#787b86]">R:R Oranı</span>
+                    <span
+                      className={`font-mono font-semibold ${
+                        rr >= 2 ? 'text-[#26a69a]' : rr >= 1 ? 'text-[#f5b800]' : 'text-[#ef5350]'
+                      }`}
+                    >
+                      1 : {rr.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#787b86]">Pozisyon Adedi</span>
+                    <span className="font-mono font-semibold text-[#f0f3fa]">
+                      {qty >= 100
+                        ? Math.round(qty).toLocaleString('tr-TR')
+                        : qty.toLocaleString('tr-TR', { maximumFractionDigits: 2 })}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#787b86]">Hedef Kâr</span>
+                    <span className="font-mono font-medium text-[#26a69a]">
+                      +{currencySymbol}
+                      {Math.round(rewardMoney).toLocaleString('tr-TR')}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#787b86]">Maks. Risk</span>
+                    <span className="font-mono font-medium text-[#ef5350]">
+                      -{currencySymbol}
+                      {Math.round(riskMoney).toLocaleString('tr-TR')}
+                    </span>
+                  </div>
+                  <div className="col-span-2 pt-1.5 border-t border-[#2a2e39] flex items-center justify-between text-[11px]">
+                    <span className="text-[#787b86]">Başabaş Gereken Kazanma Oranı</span>
+                    <span className="font-mono text-[#d1d4dc]">%{breakevenPct.toFixed(1)}</span>
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2.5 text-xs text-[#d1d4dc] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={posShowStats}
+                    onChange={(e) => setPosShowStats(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-[#2962ff] rounded cursor-pointer"
+                  />
+                  <span>Grafik üzerinde detaylı Hedef / Stop / Adet bantlarını göster</span>
+                </label>
+              </div>
+            );
+          })()
+        ) : isFibonacci && activeTab === 'style' ? (
           <div className="p-5 space-y-4 max-h-[68vh] overflow-y-auto">
             {/* Uzatma Seçenekleri */}
             <div className="space-y-2">
@@ -612,7 +953,7 @@ export function DrawingTextModal({
             </button>
           ) : (
             <span className="text-[11px] text-[#787b86]">
-              {activeTab === 'style'
+              {activeTab === 'style' || activeTab === 'position'
                 ? 'Ayarlar anında grafiğe uygulanır'
                 : '⌘/Ctrl + Enter ile kaydet'}
             </span>

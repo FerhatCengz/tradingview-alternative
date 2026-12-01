@@ -366,7 +366,16 @@ export interface BrushDrawing extends DrawingBase {
   readonly points: ReadonlyArray<ChartPoint>;
 }
 
-export interface PositionDrawing extends DrawingBase {
+export interface PositionStyleOptions {
+  /** R:R pozisyon büyüklüğü hesabı için portföy tutarı (varsayılan: 100.000) */
+  readonly accountSize?: number;
+  /** İşlem başı riske edilen sermaye yüzdesi (varsayılan: %1) */
+  readonly riskPercent?: number;
+  /** Grafik üzerinde detaylı kâr/zarar ve adet bantlarını göster (varsayılan: true) */
+  readonly showStats?: boolean;
+}
+
+export interface PositionDrawing extends DrawingBase, PositionStyleOptions {
   readonly type: DrawingToolType.LONG_POSITION | DrawingToolType.SHORT_POSITION;
   readonly startIndex: number;
   readonly endIndex: number;

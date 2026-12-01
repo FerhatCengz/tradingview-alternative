@@ -2206,6 +2206,8 @@ export const TOOL_SHORTCUT_BADGE: Partial<Record<DrawingToolType, string>> = {
   [DrawingToolType.FIBONACCI]: '7',
   [DrawingToolType.RECTANGLE]: '8',
   [DrawingToolType.BRUSH]: '9',
+  [DrawingToolType.LONG_POSITION]: 'L',
+  [DrawingToolType.SHORT_POSITION]: 'S',
   [DrawingToolType.MEASURE]: '0',
 };
 
@@ -2219,11 +2221,21 @@ export const TOOL_LABELS: Record<DrawingToolType, string> = {
   [DrawingToolType.FIBONACCI]: 'Fibonacci Düzeltmesi (7 · ⌥F · Shift+F)',
   [DrawingToolType.RECTANGLE]: 'Dikdörtgen / Arz-Talep (8 · ⌥⇧R · Alt+Shift+R)',
   [DrawingToolType.BRUSH]: 'Fırça / Serbest Çizim (9 · Shift+B)',
-  [DrawingToolType.LONG_POSITION]: 'Alış Pozisyonu (Long)',
-  [DrawingToolType.SHORT_POSITION]: 'Satış Pozisyonu (Short)',
+  [DrawingToolType.LONG_POSITION]: 'Alış Pozisyonu · Long R:R (Shift+L)',
+  [DrawingToolType.SHORT_POSITION]: 'Satış Pozisyonu · Short R:R (Shift+S)',
   [DrawingToolType.TEXT]: 'Metin Notu (Hızlı Metin: Çizim seçiliyken yazın)',
   [DrawingToolType.MEASURE]: 'Ölçüm Cetveli (0 · Shift + Tık)',
 };
+
+/** TradingView Risk/Ödül (R:R) pozisyon aracı varsayılan hesaplama sabitleri */
+export const DEFAULT_POSITION_OPTIONS = {
+  accountSize: 100_000,
+  riskPercent: 1,
+  showStats: true,
+} as const;
+
+export const RR_RATIO_PRESETS: ReadonlyArray<number> = [1, 1.5, 2, 3, 5];
+export const RISK_PERCENT_PRESETS: ReadonlyArray<number> = [0.5, 1, 2, 3];
 
 export interface RangePreset {
   readonly label: string;
@@ -2375,6 +2387,7 @@ export const TRADINGVIEW_SHORTCUTS: ReadonlyArray<ShortcutGroup> = [
       { keys: '⌥F / Shift+F', description: 'Fibonacci Düzeltmesi' },
       { keys: '⌥⇧R / Alt+Shift+R', description: 'Dikdörtgen / Arz-Talep Kutusu' },
       { keys: '⌥C / Shift+C', description: 'Seçim Modu' },
+      { keys: 'Shift+L / Shift+S', description: 'Alış (Long R:R) / Satış (Short R:R)' },
       { keys: 'Shift+P / Shift+B', description: 'Paralel Kanal / Fırça' },
       { keys: 'Shift + Tık', description: 'Anlık Ölçüm Cetveli' },
       { keys: 'Shift (Çizerken)', description: '0° / 45° / 90° Açı Kilidi' },
@@ -2385,7 +2398,7 @@ export const TRADINGVIEW_SHORTCUTS: ReadonlyArray<ShortcutGroup> = [
     title: 'Metin, Düzenleme ve Geçmiş',
     items: [
       { keys: 'Çizim Seçili + Yaz / Enter', description: 'Çizime Hızlı Metin Ekle' },
-      { keys: 'Çizime Çift Tık', description: 'Detaylı Metin & Hizalama Penceresi' },
+      { keys: 'Çizime Çift Tık', description: 'Detaylı Metin, Fibonacci & R:R Ayarları' },
       { keys: '⌘S / Ctrl+S', description: 'Çizimleri ve Çalışma Alanını Kaydet' },
       { keys: '⌘Z / Ctrl+Z', description: 'Geri Al (Undo)' },
       { keys: '⌘⇧Z / Ctrl+Y', description: 'İleri Al (Redo)' },
@@ -2408,7 +2421,7 @@ export const TRADINGVIEW_SHORTCUTS: ReadonlyArray<ShortcutGroup> = [
       { keys: 'Shift + → / Shift + ←', description: 'Çubuk Tekrarında 1 Mum İleri / Geri' },
       { keys: 'a - z (Doğrudan Yaz)', description: 'Hızlı BIST Hisse Arama' },
       { keys: '⌥R / Shift+R', description: 'Grafik Görünümünü Sıfırla' },
-      { keys: '⌥L / Shift+L', description: 'Logaritmik Ölçek Aç / Kapa' },
+      { keys: '⌥L / Alt+L', description: 'Logaritmik Ölçek Aç / Kapa' },
       { keys: '2 Parmak Sağa/Sola', description: 'Trackpad ile Akıcı Kaydırma' },
       { keys: 'Pinch / + / - / ↑↓', description: 'Hassas Yakınlaştır / Uzaklaştır' },
       { keys: 'Sağ Tık', description: 'TradingView Bağlam Menüsü' },
