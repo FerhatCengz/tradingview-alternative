@@ -46,6 +46,7 @@ import {
   Save,
   Search,
   Settings2,
+  Smartphone,
   Square,
   Trash2,
   TrendingUp,
@@ -59,13 +60,18 @@ import { DrawingTextModal, PositionSettingsPayload } from './components/DrawingT
 import { GoToDateModal } from './components/GoToDateModal';
 import { IndicatorsModal } from './components/IndicatorsModal';
 import { LayoutSelectorMenu } from './components/LayoutSelectorMenu';
+import { MobileActiveTab, MobileBottomNav } from './components/MobileBottomNav';
+import { MobileDrawingSheet } from './components/MobileDrawingSheet';
+import { MobileMenuSheet } from './components/MobileMenuSheet';
 import { PineEditorDrawer } from './components/PineEditorDrawer';
 import { PineTableOverlay } from './components/PineTableOverlay';
+import { IOSInstallGuideModal, OfflineIndicator } from './components/PWAInstallPrompt';
 import { ReplayControlBar, ReplayPhase } from './components/ReplayControlBar';
 import { SecondaryChartPane } from './components/SecondaryChartPane';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { SymbolLogo } from './components/SymbolLogo';
 import { WatchlistSidebar } from './components/WatchlistSidebar';
+import { useIsMobile, useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import {
   BOTTOM_RANGE_PRESETS,
   CHART_LAYOUT_PRESETS,
@@ -476,7 +482,20 @@ export default function App() {
     () => loadWatchlistCategories()[0]?.id ?? 'cat_bist_ana'
   );
   const [watchlistAddTrigger, setWatchlistAddTrigger] = useState<number>(0);
-  const [watchlistOpen, setWatchlistOpen] = useState<boolean>(true);
+  // Mimar Notu: Mobil ve dar tabletlerde grafik tuvalini ezmemek için izleme listesi başlangıçta kapalı başlar.
+  const [watchlistOpen, setWatchlistOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [mobileDrawingSheetOpen, setMobileDrawingSheetOpen] = useState<boolean>(false);
+  const [mobileMenuSheetOpen, setMobileMenuSheetOpen] = useState<boolean>(false);
+  const [mobileTimeframePopoverOpen, setMobileTimeframePopoverOpen] = useState<boolean>(false);
+  const [installGuideOpen, setInstallGuideOpen] = useState<boolean>(false);
+  const [isTouchInspecting, setIsTouchInspecting] = useState<boolean>(false);
+
+  const isMobileViewport = useIsMobile();
+  const isOnline = useOnlineStatus();
+  const pwaInstall = usePWAInstall();
+
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [goToDateOpen, setGoToDateOpen] = useState<boolean>(false);
   const [highlightedDateIdx, setHighlightedDateIdx] = useState<number | null>(null);
@@ -4782,6 +4801,298 @@ export default function App() {
     }
   }, []);
 
+  // --- 14. Mobil Yerel Dokunmatik Jest Motoru (Pinch-Zoom, Pan, Uzun Basma Crosshair, Çift Dokunma, Çizim) ---
+  // Mimar Notu: iOS Safari ve Android Chrome'da sayfa yakınlaştırmasını/kaydırmasını engellemek için
+  // olay dinleyicileri { passive: false } ile doğrudan canvas elemanına bağlanır.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const LONG_PRESS_MS = 320;
+    const LONG_PRESS_MOVE_TOLERANCE_PX = 9;
+    const DOUBLE_TAP_MAX_MS = 290;
+    const DOUBLE_TAP_MAX_DIST_PX = 28;
+
+    let longPressTimer: number | null = null;
+    let touchInspecting = false;
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchMovedFar = false;
+    let lastTapTime = 0;
+    let lastTapX = 0;
+    let lastTapY = 0;
+    let pinchState: {
+      initialDist: number;
+      initialSpacing: number;
+      anchorIndex: number;
+    } | null = null;
+
+    const clearLongPress = () => {
+      if (longPressTimer !== null) {
+        window.clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    };
+
+    const makeSyntheticMouseEvent = (touch: Touch): React.MouseEvent<HTMLCanvasElement> =>
+      ({
+        clientX: touch.clientX,
+        clientY: touch.clientY,
+        button: 0,
+        buttons: 1,
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        currentTarget: canvas,
+        target: canvas,
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      }) as unknown as React.MouseEvent<HTMLCanvasElement>;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 0) return;
+      e.preventDefault();
+      setMobileTimeframePopoverOpen(false);
+      clearLongPress();
+
+      // A) İki Parmak Pinch-to-Zoom & Eşzamanlı Yatay Kaydırma
+      if (e.touches.length === 2) {
+        if (touchInspecting) {
+          touchInspecting = false;
+          setIsTouchInspecting(false);
+        }
+        interactionRef.current = { kind: 'idle' };
+        const t1 = e.touches[0];
+        const t2 = e.touches[1];
+        const rect = canvas.getBoundingClientRect();
+        const midX = Math.max(
+          0,
+          Math.min(layout.mainPane.width, (t1.clientX + t2.clientX) / 2 - rect.left)
+        );
+        const dist = Math.max(12, Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY));
+        pinchState = {
+          initialDist: dist,
+          initialSpacing: viewport.candleSpacing,
+          anchorIndex: xToIndex(midX, displayCandles.length, viewport, layout.mainPane.width),
+        };
+        return;
+      }
+
+      if (e.touches.length !== 1) return;
+      pinchState = null;
+
+      const touch = e.touches[0];
+      touchStartX = touch.clientX;
+      touchStartY = touch.clientY;
+      touchMovedFar = false;
+
+      // B) Çift Dokunma Tespiti (Çizim ayarları aç veya oto-ölçeği sıfırla)
+      const now = Date.now();
+      const tapDist = Math.hypot(touch.clientX - lastTapX, touch.clientY - lastTapY);
+      if (now - lastTapTime <= DOUBLE_TAP_MAX_MS && tapDist <= DOUBLE_TAP_MAX_DIST_PX) {
+        lastTapTime = 0;
+        const synthetic = makeSyntheticMouseEvent(touch);
+        handleCanvasDoubleClick(synthetic);
+        // Boş grafikte çift dokunma manuel dikey ölçeği de otomatik ölçeğe döndürsün
+        if (!viewport.autoScale && activeTool === DrawingToolType.SELECT) {
+          setViewport((prev) => ({ ...prev, autoScale: true }));
+        }
+        return;
+      }
+      lastTapTime = now;
+      lastTapX = touch.clientX;
+      lastTapY = touch.clientY;
+
+      // C) Tek Parmak Etkileşimi (Kaydırma, Ölçekleme, Çizim Aracı veya Tutamaç Sürükleme)
+      const syntheticDown = makeSyntheticMouseEvent(touch);
+      handleCanvasMouseDown(syntheticDown);
+
+      // D) Uzun Basma (320ms): İmleç modunda parmak hareket etmezse TradingView Crosshair İnceleme Modunu aç
+      if (activeTool === DrawingToolType.SELECT && interactionRef.current.kind === 'pan') {
+        longPressTimer = window.setTimeout(() => {
+          if (!touchMovedFar && interactionRef.current.kind === 'pan') {
+            touchInspecting = true;
+            setIsTouchInspecting(true);
+            interactionRef.current = { kind: 'idle' };
+            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+              navigator.vibrate(12);
+            }
+            handleCanvasMouseMove(syntheticDown);
+          }
+        }, LONG_PRESS_MS);
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 0) return;
+      e.preventDefault();
+
+      // A) İki Parmak Pinch-to-Zoom
+      if (e.touches.length === 2 && pinchState && displayCandles.length > 0) {
+        const t1 = e.touches[0];
+        const t2 = e.touches[1];
+        const rect = canvas.getBoundingClientRect();
+        const midX = Math.max(
+          0,
+          Math.min(layout.mainPane.width, (t1.clientX + t2.clientX) / 2 - rect.left)
+        );
+        const currentDist = Math.max(
+          12,
+          Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY)
+        );
+        const scale = currentDist / pinchState.initialDist;
+        const nextSpacing = Math.max(
+          CHART_LIMITS.MIN_CANDLE_SPACING,
+          Math.min(CHART_LIMITS.MAX_CANDLE_SPACING, pinchState.initialSpacing * scale)
+        );
+        const anchorIdx = pinchState.anchorIndex;
+
+        setViewport((prev) => {
+          const lastIdx = Math.max(0, displayCandles.length - 1);
+          const distFromRightBars = (layout.mainPane.width - midX) / nextSpacing;
+          const rawRightOffset = anchorIdx - lastIdx + distFromRightBars;
+          const clampedOffset = clampRightOffset(
+            rawRightOffset,
+            displayCandles.length,
+            layout.mainPane.width,
+            nextSpacing
+          );
+          return {
+            ...prev,
+            candleSpacing: nextSpacing,
+            rightOffset: clampedOffset,
+          };
+        });
+        return;
+      }
+
+      if (e.touches.length !== 1 || pinchState) return;
+      const touch = e.touches[0];
+      const moveDist = Math.hypot(touch.clientX - touchStartX, touch.clientY - touchStartY);
+      if (moveDist > LONG_PRESS_MOVE_TOLERANCE_PX) {
+        touchMovedFar = true;
+        clearLongPress();
+      }
+
+      handleCanvasMouseMove(makeSyntheticMouseEvent(touch));
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      clearLongPress();
+
+      if (pinchState) {
+        if (e.touches.length < 2) {
+          pinchState = null;
+        }
+        return;
+      }
+
+      const changed = e.changedTouches[0];
+      if (changed) {
+        handleCanvasMouseUp(makeSyntheticMouseEvent(changed));
+      }
+
+      if (touchInspecting) {
+        touchInspecting = false;
+        setIsTouchInspecting(false);
+        setCrosshair(INITIAL_CROSSHAIR);
+        setMagnetSnap(null);
+      } else if (activeTool === DrawingToolType.SELECT) {
+        // Dokunma bitince ekranda asılı kalan imleç çizgisini temizle
+        setCrosshair(INITIAL_CROSSHAIR);
+      }
+    };
+
+    canvas.addEventListener('touchstart', onTouchStart, { passive: false });
+    canvas.addEventListener('touchmove', onTouchMove, { passive: false });
+    canvas.addEventListener('touchend', onTouchEnd, { passive: false });
+    canvas.addEventListener('touchcancel', onTouchEnd, { passive: false });
+
+    return () => {
+      clearLongPress();
+      canvas.removeEventListener('touchstart', onTouchStart);
+      canvas.removeEventListener('touchmove', onTouchMove);
+      canvas.removeEventListener('touchend', onTouchEnd);
+      canvas.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, [
+    activeTool,
+    displayCandles.length,
+    handleCanvasDoubleClick,
+    handleCanvasMouseDown,
+    handleCanvasMouseMove,
+    handleCanvasMouseUp,
+    layout.mainPane.width,
+    viewport,
+  ]);
+
+  const handleOpenInstallFlow = useCallback(async () => {
+    if (pwaInstall.canNativePrompt && !pwaInstall.isIOS) {
+      const outcome = await pwaInstall.installApp();
+      if (outcome === 'accepted') {
+        showShortcutToast('Uygulama ana ekrana eklendi');
+        return;
+      }
+      if (outcome === 'dismissed') return;
+    }
+    setInstallGuideOpen(true);
+  }, [pwaInstall, showShortcutToast]);
+
+  const activeMobileTab: MobileActiveTab = useMemo(() => {
+    if (mobileMenuSheetOpen) return 'menu';
+    if (indicatorsModalOpen) return 'indicators';
+    if (mobileDrawingSheetOpen) return 'drawing';
+    if (watchlistOpen && isMobileViewport) return 'watchlist';
+    return 'chart';
+  }, [
+    indicatorsModalOpen,
+    isMobileViewport,
+    mobileDrawingSheetOpen,
+    mobileMenuSheetOpen,
+    watchlistOpen,
+  ]);
+
+  const handleSelectMobileTab = useCallback((tab: MobileActiveTab) => {
+    setMobileTimeframePopoverOpen(false);
+    setStockMenuOpen(false);
+
+    if (tab === 'chart') {
+      setWatchlistOpen(false);
+      setMobileDrawingSheetOpen(false);
+      setIndicatorsModalOpen(false);
+      setMobileMenuSheetOpen(false);
+      return;
+    }
+    if (tab === 'watchlist') {
+      setMobileDrawingSheetOpen(false);
+      setIndicatorsModalOpen(false);
+      setMobileMenuSheetOpen(false);
+      setWatchlistOpen((prev) => !prev);
+      return;
+    }
+    if (tab === 'drawing') {
+      setWatchlistOpen(false);
+      setIndicatorsModalOpen(false);
+      setMobileMenuSheetOpen(false);
+      setMobileDrawingSheetOpen((prev) => !prev);
+      return;
+    }
+    if (tab === 'indicators') {
+      setWatchlistOpen(false);
+      setMobileDrawingSheetOpen(false);
+      setMobileMenuSheetOpen(false);
+      setIndicatorsModalOpen(true);
+      return;
+    }
+    if (tab === 'menu') {
+      setWatchlistOpen(false);
+      setMobileDrawingSheetOpen(false);
+      setIndicatorsModalOpen(false);
+      setMobileMenuSheetOpen((prev) => !prev);
+    }
+  }, []);
+
   const activeStepHint = useMemo(() => {
     if (activeTool === DrawingToolType.TRENDLINE) {
       return `Trend Çizgisi (2 · ${altLabel}T): İki nokta seçin veya sürükleyin · Shift: 45° açı kilidi`;
@@ -4855,22 +5166,26 @@ export default function App() {
       ref={rootRef}
       tabIndex={-1}
       onMouseDown={() => window.focus()}
-      className="flex flex-col h-screen w-screen bg-[#131722] text-[#d1d4dc] overflow-hidden outline-none"
+      className="flex flex-col h-[100dvh] w-full bg-[#131722] text-[#d1d4dc] overflow-hidden outline-none"
     >
       {/* ==================== TRADINGVIEW ÜST ARAÇ ÇUBUĞU ==================== */}
-      <header className="h-11 shrink-0 bg-[#1e222d] border-b border-[#2a2e39] px-2 flex items-center justify-between gap-1.5 z-30">
+      <header className="shrink-0 bg-[#1e222d] border-b border-[#2a2e39] pt-safe pl-safe pr-safe z-30">
+        <div className="h-12 md:h-11 px-2 flex items-center justify-between gap-1.5">
         {/* Sol Grup: Sembol · Zaman Dilimi · Grafik Stili · Göstergeler · Tekrar · Geri/İleri · Kaydet */}
         <div className="flex items-center gap-1 min-w-0">
           {/* Çoklu Piyasa Sembol Arama & Seçim Kutusu (BIST · Kripto · Forex · Emtia · ABD · Endeks) */}
           <div className="relative shrink-0" ref={stockDropdownRef}>
             <button
               type="button"
-              onClick={() => setStockMenuOpen((prev) => !prev)}
-              className="flex items-center gap-1.5 h-8 px-2 rounded bg-[#131722] hover:bg-[#2a2e39] border border-[#2a2e39] text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => {
+                setMobileTimeframePopoverOpen(false);
+                setStockMenuOpen((prev) => !prev);
+              }}
+              className="flex items-center gap-1.5 h-9 md:h-8 px-2.5 md:px-2 rounded-lg md:rounded bg-[#131722] hover:bg-[#2a2e39] border border-[#2a2e39] text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               title="Sembol ara: BIST, Kripto, Forex, Emtia, ABD Hisse, Endeks (Klavyeden doğrudan yazabilirsiniz)"
             >
               <SymbolLogo symbol={stockMeta.symbol} meta={stockMeta} size="sm" ringColor="#131722" />
-              <span className="font-mono font-semibold text-xs sm:text-sm tracking-tight">{symbol}</span>
+              <span className="font-mono font-semibold text-sm md:text-sm tracking-tight">{symbol}</span>
               <span
                 className={`px-1 py-0.2 rounded border text-[9px] font-mono hidden xl:inline ${MARKET_CLASS_META[stockMeta.market].badgeClass}`}
               >
@@ -4880,7 +5195,20 @@ export default function App() {
             </button>
 
             {stockMenuOpen && (
-              <div className="absolute left-0 top-10 w-[430px] max-w-[92vw] bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl overflow-hidden z-50">
+              <div className="fixed inset-0 md:inset-auto md:absolute md:left-0 md:top-10 w-full md:w-[430px] md:max-w-[92vw] h-[100dvh] md:h-auto bg-[#1e222d] md:border border-[#2a2e39] md:rounded-md shadow-2xl overflow-hidden z-50 flex flex-col pt-safe pb-safe md:pt-0 md:pb-0">
+                {/* Mobil Tam Ekran Arama Başlığı */}
+                <div className="md:hidden px-4 py-3 border-b border-[#2a2e39] flex items-center justify-between shrink-0 bg-[#181c27]">
+                  <span className="text-[15px] font-semibold text-[#f0f3fa]">Sembol Ara</span>
+                  <button
+                    type="button"
+                    onClick={() => setStockMenuOpen(false)}
+                    aria-label="Aramayı kapat"
+                    className="w-10 h-10 rounded-lg flex items-center justify-center text-[#787b86] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
@@ -4889,7 +5217,7 @@ export default function App() {
                       handleSelectStock(firstHit?.symbol ?? stockQuery, firstHit);
                     }
                   }}
-                  className="p-2 border-b border-[#2a2e39] flex items-center gap-2 bg-[#131722]"
+                  className="p-3 md:p-2 border-b border-[#2a2e39] flex items-center gap-2 bg-[#131722] shrink-0"
                 >
                   <Search className="w-4 h-4 text-[#787b86] shrink-0" />
                   <input
@@ -4897,8 +5225,8 @@ export default function App() {
                     type="text"
                     value={stockQuery}
                     onChange={(e) => setStockQuery(e.target.value)}
-                    placeholder="Ara: THYAO, BTC, ALTIN, EURUSD, PETROL, NVDA, SPX..."
-                    className="w-full bg-transparent text-xs text-[#f0f3fa] placeholder-[#787b86] outline-none font-mono uppercase"
+                    placeholder="Ara: THYAO, BTC, ALTIN, EURUSD, NVDA..."
+                    className="w-full bg-transparent text-base md:text-xs text-[#f0f3fa] placeholder-[#787b86] outline-none font-mono uppercase"
                   />
                   {stockQuery && (
                     <button
@@ -4963,7 +5291,7 @@ export default function App() {
                     </button>
                   )}
 
-                <div className="max-h-80 overflow-y-auto py-1">
+                <div className="flex-1 md:flex-none md:max-h-80 overflow-y-auto py-1">
                   {filteredStocks.length === 0 ? (
                     <div className="px-3 py-6 text-center text-xs text-[#787b86]">
                       {isSearchingRemoteStocks ? (
@@ -4990,7 +5318,7 @@ export default function App() {
                             key={`${item.symbol}::${item.market}`}
                             type="button"
                             onClick={() => handleSelectStock(item.symbol, item)}
-                            className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                            className={`w-full px-4 md:px-3 py-3 md:py-2 min-h-[50px] md:min-h-0 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                               isActive
                                 ? 'bg-[#2962ff]/20 text-[#f0f3fa]'
                                 : 'hover:bg-[#2a2e39] text-[#d1d4dc]'
@@ -5033,10 +5361,74 @@ export default function App() {
             )}
           </div>
 
-          <div className="h-5 w-px bg-[#2a2e39] shrink-0" />
+          <div className="h-5 w-px bg-[#2a2e39] shrink-0 hidden md:block" />
 
-          {/* Zaman Dilimi Seçici */}
-          <div className="flex items-center gap-0.5 shrink-0" role="group" aria-label="Zaman dilimi">
+          {/* Mobil Hızlı Zaman Dilimi Seçici (Tek Dokunuşlu Açılır Kutu) */}
+          <div className="relative md:hidden shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileTimeframePopoverOpen((prev) => !prev)}
+              aria-label="Zaman dilimi seç"
+              className="h-9 px-2.5 rounded-lg bg-[#131722] border border-[#2a2e39] font-mono text-xs font-semibold text-[#60a5fa] flex items-center gap-1 cursor-pointer"
+            >
+              <span>{TIMEFRAME_SPECS[timeframe].label}</span>
+              {isLoadingData ? (
+                <RefreshCw className="w-3 h-3 animate-spin" />
+              ) : (
+                <ChevronDown className="w-3 h-3 text-[#787b86]" />
+              )}
+            </button>
+
+            {mobileTimeframePopoverOpen && (
+              <div className="absolute left-0 top-11 p-1.5 bg-[#1e222d] border border-[#2a2e39] rounded-xl shadow-2xl flex items-center gap-1 z-50">
+                {TIMEFRAME_ORDER.map((tf) => {
+                  const spec = TIMEFRAME_SPECS[tf];
+                  const isSelected = timeframe === tf;
+                  return (
+                    <button
+                      key={tf}
+                      type="button"
+                      onClick={() => {
+                        setTimeframe(tf);
+                        setMobileTimeframePopoverOpen(false);
+                      }}
+                      className={`min-h-[40px] min-w-[42px] px-2 rounded-lg font-mono text-xs font-semibold transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#2962ff] text-white'
+                          : 'bg-[#131722] text-[#d1d4dc] active:bg-[#2a2e39]'
+                      }`}
+                    >
+                      {spec.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Mobil Canlı Fiyat & Değişim Özeti (Üst Çubukta Net Görünüm) */}
+          {hudCandleData && (
+            <div className="md:hidden flex items-baseline gap-1.5 pl-1 font-mono tabular-nums min-w-0 truncate">
+              <span className="text-xs font-semibold text-[#f0f3fa]">
+                {formatAssetPrice(hudCandleData.candle.close, stockMeta.decimals)}
+              </span>
+              <span
+                className={`text-[11px] font-medium ${
+                  hudCandleData.change >= 0 ? 'text-[#26a69a]' : 'text-[#ef5350]'
+                }`}
+              >
+                {hudCandleData.changePct >= 0 ? '+' : ''}
+                {hudCandleData.changePct.toFixed(2)}%
+              </span>
+            </div>
+          )}
+
+          {/* Zaman Dilimi Seçici (Masaüstü) */}
+          <div
+            className="hidden md:flex items-center gap-0.5 shrink-0"
+            role="group"
+            aria-label="Zaman dilimi"
+          >
             {TIMEFRAME_ORDER.map((tf) => {
               const spec = TIMEFRAME_SPECS[tf];
               const isSelected = timeframe === tf;
@@ -5064,10 +5456,10 @@ export default function App() {
             })}
           </div>
 
-          <div className="h-5 w-px bg-[#2a2e39] shrink-0" />
+          <div className="h-5 w-px bg-[#2a2e39] shrink-0 hidden md:block" />
 
-          {/* Grafik Stili Seçici (Mum / İçi Boş / Çizgi / Alan) */}
-          <div className="relative" ref={chartStyleDropdownRef}>
+          {/* Grafik Stili Seçici (Mum / İçi Boş / Çizgi / Alan — Masaüstü) */}
+          <div className="relative hidden md:block" ref={chartStyleDropdownRef}>
             <button
               type="button"
               onClick={() => setChartStyleMenuOpen((prev) => !prev)}
@@ -5107,9 +5499,9 @@ export default function App() {
             )}
           </div>
 
-          <div className="h-5 w-px bg-[#2a2e39] shrink-0" />
+          <div className="h-5 w-px bg-[#2a2e39] shrink-0 hidden md:block" />
 
-          {/* Teknik Göstergeler (TradingView Katalog Penceresi · /) */}
+          {/* Teknik Göstergeler (TradingView Katalog Penceresi · / — Masaüstü) */}
             <button
               type="button"
               onClick={(e) => {
@@ -5117,7 +5509,7 @@ export default function App() {
                 setIndicatorsModalOpen(true);
               }}
               title="Göstergeler, metrikler ve stratejiler (/)"
-              className={`flex items-center gap-1.5 h-8 px-2 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`hidden md:flex items-center gap-1.5 h-8 px-2 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 indicatorsModalOpen
                   ? 'bg-[#2a2e39] text-[#f0f3fa]'
                   : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
@@ -5130,7 +5522,7 @@ export default function App() {
               </span>
             </button>
 
-            {/* Çubuk Tekrarı (TradingView Bar Replay) */}
+            {/* Çubuk Tekrarı (TradingView Bar Replay — Masaüstü) */}
             <button
               type="button"
               onClick={(e) => {
@@ -5143,7 +5535,7 @@ export default function App() {
                   ? 'Çubuk Tekrarı (Bar Replay · Geçmiş mumları adım adım oynat)'
                   : 'Çubuk Tekrarından çık ve canlı grafiğe dön'
               }
-              className={`flex items-center gap-1.5 h-8 px-2 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
+              className={`hidden md:flex items-center gap-1.5 h-8 px-2 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
                 replayPhase !== 'off'
                   ? 'bg-[#2962ff]/20 text-[#2962ff] border border-[#2962ff]/40'
                   : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
@@ -5181,8 +5573,8 @@ export default function App() {
 
             <div className="h-5 w-px bg-[#2a2e39] shrink-0 hidden md:block" />
 
-            {/* Çizimleri Kaydet & Yedekle (TradingView Bulut/Yerel Kayıt Menüsü) */}
-            <div className="relative flex items-center shrink-0" ref={saveDropdownRef}>
+            {/* Çizimleri Kaydet & Yedekle (Masaüstü) */}
+            <div className="relative hidden md:flex items-center shrink-0" ref={saveDropdownRef}>
               <button
                 type="button"
                 onClick={(e) => {
@@ -5273,10 +5665,24 @@ export default function App() {
           </div>
         </div>
 
-        {/* Sağ Grup: Veri Durumu · Yenile · Kısayollar · Çoklu Düzen · İzleme Listesi */}
+        {/* Sağ Grup: Veri Durumu · Yenile · Uygulama Yükle · Kısayollar · Çoklu Düzen · İzleme Listesi */}
         <div className="flex items-center gap-1 shrink-0">
+          {/* Mobil PWA Ana Ekrana Ekle Kısayolu (Standalone kurulu değilse görünür) */}
+          {!pwaInstall.isInstalled && (
+            <button
+              type="button"
+              onClick={handleOpenInstallFlow}
+              title="Ana Ekrana Ekle (Mobil Uygulama Modu)"
+              aria-label="Ana Ekrana Ekle"
+              className="md:hidden h-9 px-2.5 rounded-lg bg-[#2962ff]/15 border border-[#2962ff]/45 text-[#60a5fa] text-xs font-semibold flex items-center gap-1 cursor-pointer"
+            >
+              <Smartphone className="w-3.5 h-3.5 shrink-0" />
+              <span>Kur</span>
+            </button>
+          )}
+
           <div
-            className="flex items-center gap-1 text-xs whitespace-nowrap px-1"
+            className="hidden sm:flex items-center gap-1 text-xs whitespace-nowrap px-1"
             title={
               dataWarning ??
               'Yahoo Finance API üzerinden gerçek piyasa verisi görüntüleniyor.'
@@ -5301,17 +5707,17 @@ export default function App() {
             type="button"
             onClick={() => setRefreshToken((n) => n + 1)}
             disabled={isLoadingData}
-            className="flex items-center justify-center w-7 h-7 rounded text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors disabled:opacity-50 cursor-pointer"
+            className="flex items-center justify-center w-9 h-9 md:w-7 md:h-7 rounded-lg md:rounded text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors disabled:opacity-50 cursor-pointer"
             title="Canlı piyasa verisini yeniden dene"
             aria-label="Veriyi yenile"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingData ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-4 h-4 md:w-3.5 md:h-3.5 ${isLoadingData ? 'animate-spin' : ''}`} />
           </button>
 
           <button
             type="button"
             onClick={() => setShortcutsOpen(true)}
-            className="flex items-center gap-1 h-7 px-1.5 rounded text-xs text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="hidden md:flex items-center gap-1 h-7 px-1.5 rounded text-xs text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             title="Klavye Kısayolları (?)"
             aria-label="Klavye Kısayolları"
           >
@@ -5319,28 +5725,30 @@ export default function App() {
             <span className="hidden 2xl:inline">Kısayollar</span>
           </button>
 
-          {/* Profesyonel Çoklu Grafik Düzeni Seçici (8 Düzen + 4 BIST Şablonu + 4 Yönlü Senkronizasyon) */}
-          <LayoutSelectorMenu
-            preset={multiChart.preset}
-            syncSymbol={multiChart.syncSymbol}
-            syncTimeframe={multiChart.syncTimeframe}
-            syncCrosshair={multiChart.syncCrosshair}
-            syncTimeRange={multiChart.syncTimeRange}
-            colSplit={multiChart.colSplit}
-            rowSplit={multiChart.rowSplit}
-            onSelectPreset={handleSelectLayoutPreset}
-            onApplyTemplate={handleApplyMultiChartTemplate}
-            onResetSplits={handleResetSplits}
-            onToggleSyncSymbol={handleToggleSyncSymbol}
-            onToggleSyncTimeframe={handleToggleSyncTimeframe}
-            onToggleSyncCrosshair={handleToggleSyncCrosshair}
-            onToggleSyncTimeRange={handleToggleSyncTimeRange}
-          />
+          {/* Profesyonel Çoklu Grafik Düzeni Seçici (Masaüstü) */}
+          <div className="hidden md:block">
+            <LayoutSelectorMenu
+              preset={multiChart.preset}
+              syncSymbol={multiChart.syncSymbol}
+              syncTimeframe={multiChart.syncTimeframe}
+              syncCrosshair={multiChart.syncCrosshair}
+              syncTimeRange={multiChart.syncTimeRange}
+              colSplit={multiChart.colSplit}
+              rowSplit={multiChart.rowSplit}
+              onSelectPreset={handleSelectLayoutPreset}
+              onApplyTemplate={handleApplyMultiChartTemplate}
+              onResetSplits={handleResetSplits}
+              onToggleSyncSymbol={handleToggleSyncSymbol}
+              onToggleSyncTimeframe={handleToggleSyncTimeframe}
+              onToggleSyncCrosshair={handleToggleSyncCrosshair}
+              onToggleSyncTimeRange={handleToggleSyncTimeRange}
+            />
+          </div>
 
           <button
             type="button"
             onClick={() => setWatchlistOpen((prev) => !prev)}
-            className={`flex items-center justify-center w-8 h-8 rounded transition-colors cursor-pointer ${
+            className={`hidden md:flex items-center justify-center w-8 h-8 rounded transition-colors cursor-pointer ${
               watchlistOpen
                 ? 'bg-[#2962ff]/20 text-[#2962ff]'
                 : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
@@ -5351,13 +5759,14 @@ export default function App() {
             <PanelRight className="w-4 h-4" />
           </button>
         </div>
+        </div>
       </header>
 
       {/* ==================== ANA ÇALIŞMA ALANI ==================== */}
       <div className="flex flex-1 min-h-0 min-w-0 relative">
-        {/* SOL TRADINGVIEW ÇİZİM ARAÇLARI MENÜSÜ */}
+        {/* SOL TRADINGVIEW ÇİZİM ARAÇLARI MENÜSÜ (Masaüstü — Mobilde Alt Sayfaya Taşınır) */}
         <aside
-          className="w-12 shrink-0 bg-[#1e222d] border-r border-[#2a2e39] py-1.5 flex flex-col items-center justify-between z-20 overflow-y-auto"
+          className="hidden md:flex w-12 shrink-0 bg-[#1e222d] border-r border-[#2a2e39] py-1.5 flex-col items-center justify-between z-20 overflow-y-auto"
           aria-label="Çizim araçları"
         >
           <div className="flex flex-col items-center gap-0.5">
@@ -5610,13 +6019,59 @@ export default function App() {
               onDoubleClick={handleCanvasDoubleClick}
               onContextMenu={handleCanvasContextMenu}
               className="outline-none"
-              style={{ width: '100%', height: '100%', display: 'block', cursor: cursorStyle }}
+              style={{
+                width: '100%',
+                height: '100%',
+                display: 'block',
+                cursor: cursorStyle,
+                touchAction: 'none',
+              }}
             />
+
+            {/* MOBİL UZUN BASMA İNCELEME MODU GÖSTERGESİ */}
+            {isTouchInspecting && (
+              <div className="md:hidden absolute top-2 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-lg bg-[#2962ff]/90 text-white text-[11px] font-medium shadow-lg pointer-events-none whitespace-nowrap">
+                İnceleme Modu · Parmağınızı kaydırın
+              </div>
+            )}
+
+            {/* MOBİL AKTİF ÇİZİM ARACI YÜZEN KONTROL BANDI */}
+            {isMobileViewport && activeTool !== DrawingToolType.SELECT && (
+              <div
+                onTouchStart={(e) => e.stopPropagation()}
+                className="md:hidden absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 pl-3 pr-1.5 py-1 rounded-xl bg-[#1e222d]/95 border border-[#2962ff]/60 shadow-2xl"
+              >
+                <span className="text-xs font-medium text-[#f0f3fa] whitespace-nowrap">
+                  {TOOL_LABELS[activeTool].split(' (')[0]}
+                </span>
+                {undoStack.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleUndo}
+                    aria-label="Geri Al"
+                    className="w-8 h-8 rounded-lg bg-[#131722] text-[#d1d4dc] flex items-center justify-center cursor-pointer"
+                  >
+                    <Undo2 className="w-4 h-4" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    interactionRef.current = { kind: 'idle' };
+                    setDraftDrawing(null);
+                    setActiveTool(DrawingToolType.SELECT);
+                  }}
+                  className="h-8 px-3 rounded-lg bg-[#2962ff] text-white text-xs font-semibold cursor-pointer"
+                >
+                  Bitir
+                </button>
+              </div>
+            )}
 
             {/* SOL ÜST OHLCV VE İNDİKATÖR BİLGİ BANDI (Bir alt panel tam ekran değilse göster) */}
             {hudCandleData && layout.mainPane.height > 4 && (
-              <div className="absolute top-2 left-3 right-24 pointer-events-none select-none flex flex-col gap-0.5 z-10">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              <div className="absolute top-1.5 sm:top-2 left-2 sm:left-3 right-16 sm:right-24 pointer-events-none select-none flex flex-col gap-0.5 z-10">
+                <div className="flex flex-wrap items-center gap-x-2 sm:gap-x-3 gap-y-0.5 text-[11px] sm:text-xs">
                   <div className="flex items-center gap-1.5">
                     {visiblePaneCount > 1 && (
                       <span
@@ -6834,8 +7289,8 @@ export default function App() {
             />
           )}
 
-          {/* ==================== TRADINGVIEW ALT ARALIK & ÖLÇEK ÇUBUĞU ==================== */}
-          <footer className="h-7 shrink-0 bg-[#1e222d] border-t border-[#2a2e39] px-3 flex items-center justify-between gap-2 text-[11px] select-none z-20">
+          {/* ==================== TRADINGVIEW ALT ARALIK & ÖLÇEK ÇUBUĞU (Masaüstü) ==================== */}
+          <footer className="hidden md:flex h-7 shrink-0 bg-[#1e222d] border-t border-[#2a2e39] px-3 items-center justify-between gap-2 text-[11px] select-none z-20">
             {/* Sol: Hızlı Tarih Aralığı Butonları + Tarihe Git (⌥G) + Pine Editör (⌥P) */}
             <div className="flex items-center gap-1 min-w-0 overflow-x-auto">
               {BOTTOM_RANGE_PRESETS.map((preset) => (
@@ -6929,62 +7384,156 @@ export default function App() {
           </footer>
         </div>
 
-        {/* SAĞ BOYUTLANDIRILABİLİR KATEGORİLİ İZLEME LİSTESİ (WATCHLIST) */}
+        {/* SAĞ BOYUTLANDIRILABİLİR KATEGORİLİ İZLEME LİSTESİ (Masaüstünde Yan Panel, Mobilde Alt Sekme Üstü Tam Alan) */}
         {watchlistOpen && (
-          <WatchlistSidebar
-            categories={watchlistCategories}
-            activeCategoryId={activeCategoryId}
-            activeSymbol={symbol}
-            activeCandles={detailsCandles}
-            activeTimeframe={timeframe}
-            isReplayMode={isDetailsReplayMode}
-            addPromptTrigger={watchlistAddTrigger}
-            width={workspaceLayout.watchlistWidth}
-            detailsHeight={workspaceLayout.watchlistDetailsHeight}
-            detailsCollapsed={workspaceLayout.watchlistDetailsCollapsed}
-            onResizeWidth={(nextWidth) =>
-              setWorkspaceLayout((prev) =>
-                prev.watchlistWidth === nextWidth ? prev : { ...prev, watchlistWidth: nextWidth }
-              )
+          <div
+            className={
+              isMobileViewport
+                ? 'absolute inset-0 z-30 bg-[#1e222d] flex flex-col animate-sheet-up'
+                : 'flex shrink-0 min-h-0'
             }
-            onResetWidth={() =>
-              setWorkspaceLayout((prev) => ({
-                ...prev,
-                watchlistWidth: WORKSPACE_RESIZE_LIMITS.WATCHLIST_DEFAULT_WIDTH,
-              }))
-            }
-            onResizeDetailsHeight={(nextHeight) =>
-              setWorkspaceLayout((prev) =>
-                prev.watchlistDetailsHeight === nextHeight
-                  ? prev
-                  : { ...prev, watchlistDetailsHeight: nextHeight }
-              )
-            }
-            onResetDetailsHeight={() =>
-              setWorkspaceLayout((prev) => ({
-                ...prev,
-                watchlistDetailsHeight: WORKSPACE_RESIZE_LIMITS.WATCHLIST_DETAILS_DEFAULT_HEIGHT,
-                watchlistDetailsCollapsed: false,
-              }))
-            }
-            onToggleDetailsCollapsed={() =>
-              setWorkspaceLayout((prev) => ({
-                ...prev,
-                watchlistDetailsCollapsed: !prev.watchlistDetailsCollapsed,
-              }))
-            }
-            onSelectCategory={setActiveCategoryId}
-            onToggleCollapseCategory={handleToggleCollapseCategory}
-            onCreateCategory={handleCreateCategory}
-            onRenameCategory={handleRenameCategory}
-            onDeleteCategory={handleDeleteCategory}
-            onSelectSymbol={handleSelectStock}
-            onAddSymbolToCategory={handleAddSymbolToCategory}
-            onRemoveSymbolFromCategory={handleRemoveSymbolFromCategory}
-            onMoveSymbolCategory={handleMoveSymbolCategory}
-          />
+          >
+            <WatchlistSidebar
+              categories={watchlistCategories}
+              activeCategoryId={activeCategoryId}
+              activeSymbol={symbol}
+              activeCandles={detailsCandles}
+              activeTimeframe={timeframe}
+              isReplayMode={isDetailsReplayMode}
+              addPromptTrigger={watchlistAddTrigger}
+              width={workspaceLayout.watchlistWidth}
+              detailsHeight={workspaceLayout.watchlistDetailsHeight}
+              detailsCollapsed={workspaceLayout.watchlistDetailsCollapsed}
+              isMobileSheet={isMobileViewport}
+              onCloseMobile={() => setWatchlistOpen(false)}
+              onResizeWidth={(nextWidth) =>
+                setWorkspaceLayout((prev) =>
+                  prev.watchlistWidth === nextWidth ? prev : { ...prev, watchlistWidth: nextWidth }
+                )
+              }
+              onResetWidth={() =>
+                setWorkspaceLayout((prev) => ({
+                  ...prev,
+                  watchlistWidth: WORKSPACE_RESIZE_LIMITS.WATCHLIST_DEFAULT_WIDTH,
+                }))
+              }
+              onResizeDetailsHeight={(nextHeight) =>
+                setWorkspaceLayout((prev) =>
+                  prev.watchlistDetailsHeight === nextHeight
+                    ? prev
+                    : { ...prev, watchlistDetailsHeight: nextHeight }
+                )
+              }
+              onResetDetailsHeight={() =>
+                setWorkspaceLayout((prev) => ({
+                  ...prev,
+                  watchlistDetailsHeight: WORKSPACE_RESIZE_LIMITS.WATCHLIST_DETAILS_DEFAULT_HEIGHT,
+                  watchlistDetailsCollapsed: false,
+                }))
+              }
+              onToggleDetailsCollapsed={() =>
+                setWorkspaceLayout((prev) => ({
+                  ...prev,
+                  watchlistDetailsCollapsed: !prev.watchlistDetailsCollapsed,
+                }))
+              }
+              onSelectCategory={setActiveCategoryId}
+              onToggleCollapseCategory={handleToggleCollapseCategory}
+              onCreateCategory={handleCreateCategory}
+              onRenameCategory={handleRenameCategory}
+              onDeleteCategory={handleDeleteCategory}
+              onSelectSymbol={(sym) => {
+                handleSelectStock(sym);
+                if (isMobileViewport) {
+                  setWatchlistOpen(false);
+                }
+              }}
+              onAddSymbolToCategory={handleAddSymbolToCategory}
+              onRemoveSymbolFromCategory={handleRemoveSymbolFromCategory}
+              onMoveSymbolCategory={handleMoveSymbolCategory}
+            />
+          </div>
         )}
       </div>
+
+      {/* MOBİL BAŞPARMAK ALT NAVİGASYON ÇUBUĞU (TradingView iOS Deneyimi) */}
+      <MobileBottomNav
+        activeTab={activeMobileTab}
+        isDrawingActive={activeTool !== DrawingToolType.SELECT}
+        activeIndicatorCount={activeIndicatorCount}
+        onSelectTab={handleSelectMobileTab}
+      />
+
+      {/* MOBİL ÇİZİM ARAÇLARI ALT SAYFASI */}
+      <MobileDrawingSheet
+        open={mobileDrawingSheetOpen}
+        activeTool={activeTool}
+        magnetEnabled={magnetEnabled}
+        stayInDrawingMode={stayInDrawingMode}
+        lockAllDrawings={drawingsLocked}
+        hideAllDrawings={!drawingsVisible}
+        canUndo={undoStack.length > 0}
+        canRedo={redoStack.length > 0}
+        drawingCount={drawings.length}
+        onSelectTool={(tool) => {
+          interactionRef.current = { kind: 'idle' };
+          setDraftDrawing(null);
+          setActiveTool(tool);
+        }}
+        onToggleMagnet={() => setMagnetEnabled((prev) => !prev)}
+        onToggleStayInMode={() => setStayInDrawingMode((prev) => !prev)}
+        onToggleLockAll={() => setDrawingsLocked((prev) => !prev)}
+        onToggleHideAll={() => setDrawingsVisible((prev) => !prev)}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onClearAll={handleClearAllDrawings}
+        onClose={() => setMobileDrawingSheetOpen(false)}
+      />
+
+      {/* MOBİL MENÜ & AYARLAR ALT SAYFASI */}
+      <MobileMenuSheet
+        open={mobileMenuSheetOpen}
+        timeframe={timeframe}
+        chartStyle={chartStyle}
+        logScale={viewport.logScale}
+        percentScale={viewport.percentScale}
+        autoScale={viewport.autoScale}
+        isReplayMode={replayPhase !== 'off'}
+        isInstalled={pwaInstall.isInstalled}
+        isIOS={pwaInstall.isIOS}
+        onSelectTimeframe={setTimeframe}
+        onSelectChartStyle={setChartStyle}
+        onSelectDateRange={handleApplyRangePreset}
+        onToggleLogScale={() => setViewport((prev) => ({ ...prev, logScale: !prev.logScale }))}
+        onTogglePercentScale={() =>
+          setViewport((prev) => ({ ...prev, percentScale: !prev.percentScale }))
+        }
+        onResetAutoScale={() => setViewport((prev) => ({ ...prev, autoScale: true }))}
+        onOpenGoToDate={() => setGoToDateOpen(true)}
+        onToggleReplay={handleToggleReplayMode}
+        onOpenPineEditor={() => setPineEditorOpen((prev) => !prev)}
+        onForceRefresh={() => setRefreshToken((n) => n + 1)}
+        onSaveWorkspace={handleManualSave}
+        onExportJson={handleExportWorkspace}
+        onImportJson={() => backupFileInputRef.current?.click()}
+        onOpenInstallGuide={handleOpenInstallFlow}
+        onClose={() => setMobileMenuSheetOpen(false)}
+      />
+
+      {/* iPHONE ANA EKRANA EKLE / PWA KURULUM REHBERİ */}
+      <IOSInstallGuideModal
+        open={installGuideOpen}
+        isIOS={pwaInstall.isIOS}
+        isIOSSafari={pwaInstall.isIOSSafari}
+        canNativePrompt={pwaInstall.canNativePrompt}
+        onTriggerNativeInstall={() => {
+          void pwaInstall.installApp();
+        }}
+        onClose={() => setInstallGuideOpen(false)}
+      />
+
+      {/* ÇEVRİMDIŞI DURUM BİLDİRİMİ */}
+      <OfflineIndicator isOnline={isOnline} />
 
       {/* GÖSTERGELER, METRİKLER VE STRATEJİLER PENCERESİ */}
       <IndicatorsModal

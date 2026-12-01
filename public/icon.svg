@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#192030"/>
+      <stop offset="100%" stop-color="#131722"/>
+    </linearGradient>
+    <linearGradient id="accentLine" x1="92" y1="362" x2="424" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2962ff"/>
+      <stop offset="100%" stop-color="#26a69a"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bgGrad)"/>
+  <g stroke="#2a2e39" stroke-width="2" opacity="0.55">
+    <line x1="72" y1="156" x2="440" y2="156"/>
+    <line x1="72" y1="256" x2="440" y2="256"/>
+    <line x1="72" y1="356" x2="440" y2="356"/>
+  </g>
+  <!-- Mum 1: Düşüş -->
+  <rect x="132" y="216" width="8" height="164" rx="4" fill="#ef5350"/>
+  <rect x="114" y="250" width="44" height="92" rx="8" fill="#ef5350"/>
+  <!-- Mum 2: Yükseliş -->
+  <rect x="210" y="176" width="8" height="164" rx="4" fill="#26a69a"/>
+  <rect x="192" y="206" width="44" height="96" rx="8" fill="#26a69a"/>
+  <!-- Mum 3: Gold Mum -->
+  <rect x="288" y="148" width="8" height="156" rx="4" fill="#f59e0b"/>
+  <rect x="270" y="178" width="44" height="90" rx="8" fill="#fbbf24"/>
+  <!-- Mum 4: Güçlü Yükseliş -->
+  <rect x="366" y="106" width="8" height="172" rx="4" fill="#26a69a"/>
+  <rect x="348" y="132" width="44" height="110" rx="8" fill="#26a69a"/>
+  <!-- Trend Çizgisi -->
+  <path d="M98 378 L214 294 L292 252 L404 128" stroke="url(#accentLine)" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="404" cy="128" r="14" fill="#26a69a" stroke="#131722" stroke-width="5"/>
+</svg>

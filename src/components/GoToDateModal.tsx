@@ -239,7 +239,7 @@ export const GoToDateModal: React.FC<GoToDateModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[1px] p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-[1px] p-0 sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -256,7 +256,7 @@ export const GoToDateModal: React.FC<GoToDateModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Tarihe git"
-        className="w-full max-w-[380px] bg-[#1e222d] border border-[#2a2e39] rounded-lg shadow-2xl overflow-hidden text-[#d1d4dc]"
+        className="w-full sm:max-w-[380px] max-h-[90dvh] overflow-y-auto bg-[#1e222d] border-t sm:border border-[#2a2e39] rounded-t-2xl sm:rounded-lg shadow-2xl text-[#d1d4dc] pb-safe sm:pb-0 animate-sheet-up sm:animate-none"
       >
         {/* Başlık */}
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#2a2e39]">

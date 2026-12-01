@@ -60,6 +60,8 @@ interface WatchlistSidebarProps {
   readonly onSelectSymbol: (symbol: string) => void;
   readonly onAddSymbolToCategory: (symbol: string, categoryId: string) => void;
   readonly onRemoveSymbolFromCategory: (symbol: string, categoryId: string) => void;
+  readonly isMobileSheet?: boolean;
+  readonly onCloseMobile?: () => void;
   readonly onMoveSymbolCategory: (
     symbol: string,
     fromCategoryId: string,
@@ -91,6 +93,8 @@ export function WatchlistSidebar({
   onSelectSymbol,
   onAddSymbolToCategory,
   onRemoveSymbolFromCategory,
+  isMobileSheet = false,
+  onCloseMobile,
   onMoveSymbolCategory,
 }: WatchlistSidebarProps) {
   const [addingSymbolOpen, setAddingSymbolOpen] = useState(false);
@@ -354,31 +358,43 @@ export function WatchlistSidebar({
   return (
     <aside
       ref={asideRef}
-      style={{ width: `${width}px` }}
-      className="relative shrink-0 bg-[#1e222d] border-l border-[#2a2e39] flex flex-col min-h-0 select-none z-20"
+      style={isMobileSheet ? undefined : { width: `${width}px` }}
+      className={`relative shrink-0 bg-[#1e222d] flex flex-col min-h-0 select-none z-20 ${
+        isMobileSheet
+          ? 'w-full h-full border-l-0'
+          : 'border-l border-[#2a2e39]'
+      }`}
       aria-label="Kategorili İzleme Listesi"
     >
-      {/* SOL KENAR YATAY GENİŞLİK BOYUTLANDIRMA TUTAMACI (TradingView Splitter) */}
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="İzleme listesi genişliğini ayarla"
-        onMouseDown={handleStartWidthResize}
-        onDoubleClick={onResetWidth}
-        title="İzleme listesi genişliğini sürükleyerek ayarla (Çift tık: varsayılana sıfırla)"
-        className="group absolute top-0 bottom-0 -left-1.5 w-3 cursor-col-resize z-30 flex items-stretch justify-center"
-      >
+      {/* SOL KENAR YATAY GENİŞLİK BOYUTLANDIRMA TUTAMACI (TradingView Splitter - Sadece Masaüstü) */}
+      {!isMobileSheet && (
         <div
-          className={`w-[2px] h-full transition-colors ${
-            isResizingWidth ? 'bg-[#2962ff]' : 'bg-transparent group-hover:bg-[#2962ff]/85'
-          }`}
-        />
-      </div>
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="İzleme listesi genişliğini ayarla"
+          onMouseDown={handleStartWidthResize}
+          onDoubleClick={onResetWidth}
+          title="İzleme listesi genişliğini sürükleyerek ayarla (Çift tık: varsayılana sıfırla)"
+          className="group absolute top-0 bottom-0 -left-1.5 w-3 cursor-col-resize z-30 flex items-stretch justify-center"
+        >
+          <div
+            className={`w-[2px] h-full transition-colors ${
+              isResizingWidth ? 'bg-[#2962ff]' : 'bg-transparent group-hover:bg-[#2962ff]/85'
+            }`}
+          />
+        </div>
+      )}
 
       {/* Panel Başlığı */}
-      <div className="h-9 px-3 border-b border-[#2a2e39] flex items-center justify-between shrink-0">
-        <span className="text-xs font-semibold text-[#f0f3fa]">İzleme Listesi</span>
-        <div className="flex items-center gap-0.5">
+      <div
+        className={`border-b border-[#2a2e39] flex items-center justify-between shrink-0 ${
+          isMobileSheet ? 'h-12 px-4' : 'h-9 px-3'
+        }`}
+      >
+        <span className={`font-semibold text-[#f0f3fa] ${isMobileSheet ? 'text-[15px]' : 'text-xs'}`}>
+          İzleme Listesi
+        </span>
+        <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => {
@@ -387,13 +403,15 @@ export function WatchlistSidebar({
             }}
             title="Yeni kategori (bölüm) oluştur"
             aria-label="Yeni kategori oluştur"
-            className={`w-6 h-6 rounded flex items-center justify-center transition-colors cursor-pointer ${
+            className={`rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+              isMobileSheet ? 'w-10 h-10' : 'w-6 h-6 rounded'
+            } ${
               addingCategoryOpen
                 ? 'bg-[#2962ff]/20 text-[#2962ff]'
                 : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
             }`}
           >
-            <FolderPlus className="w-3.5 h-3.5" />
+            <FolderPlus className={isMobileSheet ? 'w-4 h-4' : 'w-3.5 h-3.5'} />
           </button>
           <button
             type="button"
@@ -404,14 +422,26 @@ export function WatchlistSidebar({
             }}
             title="İzleme listesine sembol ekle (Alt+W / ⌥W)"
             aria-label="Sembol ekle"
-            className={`w-6 h-6 rounded flex items-center justify-center transition-colors cursor-pointer ${
+            className={`rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+              isMobileSheet ? 'w-10 h-10' : 'w-6 h-6 rounded'
+            } ${
               addingSymbolOpen
                 ? 'bg-[#2962ff]/20 text-[#2962ff]'
                 : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
             }`}
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className={isMobileSheet ? 'w-5 h-5' : 'w-3.5 h-3.5'} />
           </button>
+          {isMobileSheet && onCloseMobile && (
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              aria-label="İzleme listesini kapat"
+              className="w-10 h-10 rounded-lg flex items-center justify-center text-[#787b86] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -483,11 +513,15 @@ export function WatchlistSidebar({
                 if (e.key === 'Escape') setAddingSymbolOpen(false);
               }}
               placeholder="Sembol ara (BTC, XAUUSD, EURUSD, THYAO)"
-              className="flex-1 min-w-0 bg-[#1e222d] border border-[#2a2e39] focus:border-[#2962ff] rounded px-2 py-1 text-xs font-mono uppercase text-[#f0f3fa] placeholder-[#787b86] outline-none"
+              className={`flex-1 min-w-0 bg-[#1e222d] border border-[#2a2e39] focus:border-[#2962ff] rounded font-mono uppercase text-[#f0f3fa] placeholder-[#787b86] outline-none ${
+                isMobileSheet ? 'px-3 py-2 text-base' : 'px-2 py-1 text-xs'
+              }`}
             />
             <button
               type="submit"
-              className="px-2 py-1 rounded bg-[#2962ff] hover:bg-[#1e53e5] text-[11px] font-medium text-white cursor-pointer shrink-0"
+              className={`rounded bg-[#2962ff] hover:bg-[#1e53e5] font-medium text-white cursor-pointer shrink-0 ${
+                isMobileSheet ? 'px-3.5 py-2 text-xs' : 'px-2 py-1 text-[11px]'
+              }`}
             >
               Ekle
             </button>
@@ -566,7 +600,9 @@ export function WatchlistSidebar({
                   onSelectCategory(cat.id);
                   if (!isRenaming) onToggleCollapseCategory(cat.id);
                 }}
-                className={`group flex items-center justify-between gap-1 px-2 h-7 text-[11px] cursor-pointer transition-colors ${
+                className={`group flex items-center justify-between gap-1 cursor-pointer transition-colors ${
+                  isMobileSheet ? 'px-3 h-10 text-xs' : 'px-2 h-7 text-[11px]'
+                } ${
                   isTargetCategory
                     ? 'bg-[#2a2e39]/70 text-[#f0f3fa]'
                     : 'bg-[#181c27] hover:bg-[#2a2e39]/50 text-[#b2b5be]'
@@ -691,22 +727,37 @@ export function WatchlistSidebar({
                                 onSelectSymbol(entry.symbol);
                               }
                             }}
-                            className={`group grid grid-cols-[1fr_auto_auto] items-center gap-1.5 px-3 h-8 text-xs transition-colors cursor-pointer ${
+                            className={`group grid grid-cols-[1fr_auto_auto] items-center gap-2 transition-colors cursor-pointer ${
+                              isMobileSheet ? 'px-4 min-h-[52px] text-sm' : 'px-3 h-8 text-xs'
+                            } ${
                               isSelected
                                 ? 'bg-[#2962ff]/15 text-[#f0f3fa]'
                                 : 'hover:bg-[#2a2e39]/70 text-[#d1d4dc]'
                             }`}
                           >
-                            <div className="flex items-center gap-1.5 min-w-0">
+                            <div className="flex items-center gap-2 min-w-0">
                               <SymbolLogo
                                 symbol={entry.symbol}
-                                size="sm"
+                                size={isMobileSheet ? 'md' : 'sm'}
                                 ringColor={isSelected ? '#1a2744' : '#1e222d'}
                               />
-                              <span className="font-mono font-semibold text-[#f0f3fa] truncate">
-                                {entry.symbol}
-                              </span>
-                              <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                              <div className="min-w-0 flex-1">
+                                <span className="font-mono font-semibold text-[#f0f3fa] truncate block">
+                                  {entry.symbol}
+                                </span>
+                                {isMobileSheet && (
+                                  <span className="text-[11px] text-[#787b86] truncate block">
+                                    {entry.name}
+                                  </span>
+                                )}
+                              </div>
+                              <div
+                                className={`flex items-center gap-0.5 transition-opacity shrink-0 ${
+                                  isMobileSheet
+                                    ? 'opacity-80'
+                                    : 'opacity-0 group-hover:opacity-100'
+                                }`}
+                              >
                                 {categories.length > 1 && (
                                   <button
                                     type="button"

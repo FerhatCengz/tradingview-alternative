@@ -166,38 +166,43 @@ export function IndicatorsModal({
 
   return (
     <div
-      className="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-50"
+      className="fixed inset-0 bg-black/65 flex items-end md:items-center justify-center p-0 md:p-4 z-50"
       onMouseDown={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Göstergeler, metrikler ve stratejiler"
     >
       <div
-        className="w-full max-w-3xl h-[560px] max-h-[84vh] bg-[#1e222d] border border-[#2a2e39] rounded-lg shadow-2xl flex flex-col overflow-hidden"
+        className="w-full md:max-w-3xl h-[90dvh] md:h-[560px] md:max-h-[84vh] bg-[#1e222d] border-t md:border border-[#2a2e39] rounded-t-2xl md:rounded-lg shadow-2xl flex flex-col overflow-hidden pb-safe md:pb-0 animate-sheet-up md:animate-none"
         onMouseDown={(e) => e.stopPropagation()}
       >
+        {/* Mobil Sürükleme Çubuğu */}
+        <div className="pt-2.5 pb-1 flex justify-center md:hidden shrink-0">
+          <div className="w-10 h-1 rounded-full bg-[#434651]" />
+        </div>
+
         {/* Başlık */}
-        <div className="px-5 py-3.5 border-b border-[#2a2e39] flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
-            <h2 className="text-base font-semibold text-[#f0f3fa]">
-              Göstergeler, metrikler ve stratejiler
+        <div className="px-4 md:px-5 py-3 md:py-3.5 border-b border-[#2a2e39] flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <h2 className="text-[15px] md:text-base font-semibold text-[#f0f3fa] truncate">
+              Göstergeler ve Stratejiler
             </h2>
-            <span className="font-mono text-[11px] text-[#787b86]">
-              ({activeIndicators.length} aktif)
+            <span className="font-mono text-[11px] text-[#787b86] shrink-0">
+              ({activeIndicators.length})
             </span>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Kapat"
-            className="w-7 h-7 rounded flex items-center justify-center text-[#787b86] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
+            className="w-10 h-10 md:w-7 md:h-7 rounded-lg md:rounded flex items-center justify-center text-[#787b86] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5 md:w-4 md:h-4" />
           </button>
         </div>
 
         {/* Arama Satırı */}
-        <div className="px-5 py-2.5 border-b border-[#2a2e39] bg-[#181c27] flex items-center gap-2.5 shrink-0">
+        <div className="px-4 md:px-5 py-2.5 border-b border-[#2a2e39] bg-[#181c27] flex items-center gap-2.5 shrink-0">
           <Search className="w-4 h-4 text-[#787b86] shrink-0" />
           <input
             ref={searchRef}
@@ -207,25 +212,54 @@ export function IndicatorsModal({
             onKeyDown={(e) => {
               if (e.key === 'Escape') onClose();
             }}
-            placeholder="Gösterge ara (Supertrend, MACD, OBV, FVG, Ichimoku, Bollinger, Hacim...)"
-            className="flex-1 bg-transparent text-sm text-[#f0f3fa] placeholder-[#787b86] outline-none"
+            placeholder="Gösterge ara (Gold Mum, Squeeze, RSI, MACD...)"
+            className="flex-1 bg-transparent text-base md:text-sm text-[#f0f3fa] placeholder-[#787b86] outline-none"
           />
           {query && (
             <button
               type="button"
               onClick={() => setQuery('')}
-              className="text-[#787b86] hover:text-[#f0f3fa] cursor-pointer"
+              className="w-8 h-8 flex items-center justify-center text-[#787b86] hover:text-[#f0f3fa] cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           )}
         </div>
 
+        {/* Mobil Yatay Kategori Şeridi */}
+        <div className="md:hidden flex items-center gap-1.5 px-3 py-2 border-b border-[#2a2e39] bg-[#181c27]/70 overflow-x-auto no-scrollbar shrink-0">
+          {sidebarItems.map((item) => {
+            const isSelected = section === item.id && !query;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setSection(item.id);
+                  setQuery('');
+                }}
+                className={`min-h-[36px] px-3 rounded-lg text-xs whitespace-nowrap flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
+                  isSelected
+                    ? 'bg-[#2962ff] text-white font-semibold'
+                    : 'bg-[#131722] border border-[#2a2e39] text-[#b2b5be]'
+                }`}
+              >
+                <span>{item.label}</span>
+                {item.count !== undefined && (
+                  <span className={`font-mono text-[10px] ${isSelected ? 'text-white/80' : 'text-[#787b86]'}`}>
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
         {/* Gövde: Sol Kategori Menüsü + Sağ Gösterge Listesi */}
         <div className="flex flex-1 min-h-0">
-          {/* Sol Kategori Kenar Çubuğu */}
+          {/* Sol Kategori Kenar Çubuğu (Masaüstü) */}
           <nav
-            className="w-52 shrink-0 border-r border-[#2a2e39] p-2.5 flex flex-col justify-between overflow-y-auto bg-[#181c27]/60"
+            className="hidden md:flex w-52 shrink-0 border-r border-[#2a2e39] p-2.5 flex-col justify-between overflow-y-auto bg-[#181c27]/60"
             aria-label="Gösterge kategorileri"
           >
             <div className="space-y-0.5">

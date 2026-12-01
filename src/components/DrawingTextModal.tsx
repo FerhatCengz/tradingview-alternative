@@ -377,14 +377,14 @@ export function DrawingTextModal({
 
   return (
     <div
-      className="fixed inset-0 bg-black/55 flex items-center justify-center p-4 z-50"
+      className="fixed inset-0 bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4 z-50"
       onMouseDown={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Çizim ayarları"
     >
       <div
-        className="w-full max-w-[430px] bg-[#1e222d] border border-[#2a2e39] rounded-lg shadow-2xl overflow-hidden"
+        className="w-full sm:max-w-[430px] max-h-[90dvh] flex flex-col bg-[#1e222d] border-t sm:border border-[#2a2e39] rounded-t-2xl sm:rounded-lg shadow-2xl overflow-hidden pb-safe sm:pb-0 animate-sheet-up sm:animate-none"
         onMouseDown={(e) => e.stopPropagation()}
       >
         {/* Başlık */}
