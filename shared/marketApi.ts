@@ -717,6 +717,293 @@ export async function handleMarketDetailsRequest(
   }
 }
 
+const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_SEARCH_CACHE_ENTRIES = 250;
+const SEARCH_QUERY_REGEX = /^[a-zA-Z0-9\s._^=çğıöşüÇĞİÖŞÜ&-]{1,40}$/;
+const US_EXCHANGES = new Set(['NASDAQ', 'NYSE', 'AMEX', 'NYSE ARCA', 'ARCA', 'BATS']);
+const CRYPTO_EXCHANGES = new Set([
+  'BINANCE',
+  'COINBASE',
+  'BYBIT',
+  'OKX',
+  'KRAKEN',
+  'BITSTAMP',
+  'KUCOIN',
+  'GATEIO',
+]);
+
+interface SearchSymbolItem {
+  readonly symbol: string;
+  readonly yahooSymbol: string;
+  readonly name: string;
+  readonly exchange: string;
+  readonly market: 'BIST' | 'CRYPTO' | 'FOREX' | 'COMMODITY' | 'US_STOCK' | 'INDEX';
+  readonly currency: string;
+  readonly currencySymbol: string;
+  readonly decimals: number;
+  readonly logoId: string | null;
+  readonly secondaryLogoId: string | null;
+}
+
+const searchCache = new Map<
+  string,
+  { readonly expiresAt: number; readonly items: ReadonlyArray<SearchSymbolItem> }
+>();
+
+function stripHtmlTags(raw: string): string {
+  return raw.replace(/<[^>]*>/g, '').trim();
+}
+
+function mapTvSearchHitToItem(
+  hit: Record<string, unknown>
+): SearchSymbolItem | null {
+  const rawSym = typeof hit.symbol === 'string' ? stripHtmlTags(hit.symbol).toUpperCase() : '';
+  const rawExch = typeof hit.exchange === 'string' ? stripHtmlTags(hit.exchange).toUpperCase() : '';
+  const rawType = typeof hit.type === 'string' ? hit.type.toLowerCase() : '';
+  const rawDesc =
+    typeof hit.description === 'string' ? stripHtmlTags(hit.description) : rawSym;
+
+  if (!rawSym || rawSym.length > 16 || !/^[A-Z0-9.^=-]+$/.test(rawSym)) {
+    return null;
+  }
+
+  const logos = extractValidatedLogos(hit);
+
+  // 1) Borsa İstanbul (BIST)
+  if (rawExch === 'BIST') {
+    const isIndex = rawType === 'index' || rawSym.startsWith('XU') || rawSym.startsWith('X');
+    const yahooSymbol =
+      rawSym === 'XU100'
+        ? 'XU100.IS'
+        : rawSym === 'XU030'
+          ? 'XU030.IS'
+          : `${rawSym}.IS`;
+    return {
+      symbol: rawSym,
+      yahooSymbol,
+      name: rawDesc || `${rawSym} (Borsa İstanbul)`,
+      exchange: 'BIST',
+      market: isIndex && (rawSym === 'XU100' || rawSym === 'XU030') ? 'BIST' : 'BIST',
+      currency: isIndex && rawSym.startsWith('XU') ? 'PUAN' : 'TRY',
+      currencySymbol: isIndex && rawSym.startsWith('XU') ? '' : '₺',
+      decimals: 2,
+      logoId: logos.logoId,
+      secondaryLogoId: logos.secondaryLogoId,
+    };
+  }
+
+  // 2) ABD Borsaları (NASDAQ / NYSE / AMEX)
+  if (
+    US_EXCHANGES.has(rawExch) &&
+    (rawType === 'stock' || rawType === 'fund' || rawType === 'dr' || rawType === 'etf')
+  ) {
+    const cleanTicker = rawSym.replace(/\./g, '-');
+    return {
+      symbol: rawSym,
+      yahooSymbol: cleanTicker,
+      name: rawDesc || rawSym,
+      exchange: rawExch === 'NYSE ARCA' ? 'NYSE' : rawExch,
+      market: 'US_STOCK',
+      currency: 'USD',
+      currencySymbol: '$',
+      decimals: 2,
+      logoId: logos.logoId,
+      secondaryLogoId: logos.secondaryLogoId,
+    };
+  }
+
+  // 3) Kripto (Binance / Coinbase / vb. USDT veya USD çiftleri)
+  if (
+    (rawType === 'spot' || rawType === 'crypto') &&
+    (CRYPTO_EXCHANGES.has(rawExch) || rawSym.endsWith('USDT'))
+  ) {
+    let base = '';
+    if (rawSym.endsWith('USDT') && rawSym.length >= 6) {
+      base = rawSym.slice(0, -4);
+    } else if (rawSym.endsWith('USD') && rawSym.length >= 5) {
+      base = rawSym.slice(0, -3);
+    } else {
+      return null;
+    }
+    if (!/^[A-Z0-9]{2,10}$/.test(base)) return null;
+    const displaySym = `${base}USDT`;
+    return {
+      symbol: displaySym,
+      yahooSymbol: `${base}-USD`,
+      name: rawDesc || `${base} / TetherUS`,
+      exchange: 'CRYPTO',
+      market: 'CRYPTO',
+      currency: 'USD',
+      currencySymbol: '$',
+      decimals: 4,
+      logoId: logos.logoId,
+      secondaryLogoId: logos.secondaryLogoId,
+    };
+  }
+
+  // 4) Forex Pariteleri (6 harfli kur çiftleri)
+  if (rawType === 'forex' && /^[A-Z]{6}$/.test(rawSym)) {
+    return {
+      symbol: rawSym,
+      yahooSymbol: `${rawSym}=X`,
+      name: rawDesc || `${rawSym.slice(0, 3)} / ${rawSym.slice(3)}`,
+      exchange: 'FOREX',
+      market: 'FOREX',
+      currency: 'FX',
+      currencySymbol: '',
+      decimals: 4,
+      logoId: logos.logoId,
+      secondaryLogoId: logos.secondaryLogoId,
+    };
+  }
+
+  // 5) Küresel Endeksler
+  if (rawType === 'index' && /^[A-Z0-9]{2,8}$/.test(rawSym) && rawExch !== 'CRYPTOCAP') {
+    return {
+      symbol: rawSym,
+      yahooSymbol: `^${rawSym}`,
+      name: rawDesc || rawSym,
+      exchange: rawExch || 'INDEX',
+      market: 'INDEX',
+      currency: 'PUAN',
+      currencySymbol: '',
+      decimals: 2,
+      logoId: logos.logoId,
+      secondaryLogoId: logos.secondaryLogoId,
+    };
+  }
+
+  // 6) Emtia / Vadeli
+  if (
+    rawType === 'futures' &&
+    ['COMEX', 'NYMEX', 'CBOT', 'ICEUS', 'ICE'].includes(rawExch) &&
+    /^[A-Z]{1,4}1!$/.test(rawSym)
+  ) {
+    const root = rawSym.slice(0, -2);
+    return {
+      symbol: `${root}=F`,
+      yahooSymbol: `${root}=F`,
+      name: rawDesc || `${root} Vadeli Emtia`,
+      exchange: rawExch,
+      market: 'COMMODITY',
+      currency: 'USD',
+      currencySymbol: '$',
+      decimals: 2,
+      logoId: logos.logoId,
+      secondaryLogoId: logos.secondaryLogoId,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * `/api/market/search` uç noktası: Katalogda bulunmayan tüm BIST, ABD, Kripto,
+ * Forex ve Endeks enstrümanlarını TradingView üzerinden canlı arar.
+ */
+export async function handleMarketSearchRequest(
+  params: URLSearchParams
+): Promise<MarketApiResult> {
+  const rawQuery = (params.get('q') ?? '').trim();
+  const rawMarket = (params.get('market') ?? '').trim().toUpperCase();
+
+  if (rawQuery.length < 2 || rawQuery.length > 40 || !SEARCH_QUERY_REGEX.test(rawQuery)) {
+    return {
+      status: 400,
+      headers: { 'Cache-Control': 'no-store' },
+      body: { error: 'Arama sorgusu 2–40 karakter arasında geçerli metin olmalıdır.', results: [] },
+    };
+  }
+
+  const safeMarket = ALLOWED_MARKETS.has(rawMarket) ? rawMarket : '';
+  const cacheKey = `${rawQuery.toUpperCase()}::${safeMarket}`;
+  const cached = searchCache.get(cacheKey);
+  if (cached && Date.now() <= cached.expiresAt) {
+    return {
+      status: 200,
+      headers: { 'Cache-Control': 'public, max-age=120, s-maxage=300' },
+      body: { results: cached.items },
+    };
+  }
+
+  let exchangeFilter = '';
+  let searchType = '';
+  if (safeMarket === 'BIST') {
+    exchangeFilter = 'BIST';
+  } else if (safeMarket === 'CRYPTO') {
+    searchType = 'crypto';
+  } else if (safeMarket === 'FOREX') {
+    searchType = 'forex';
+  } else if (safeMarket === 'COMMODITY') {
+    searchType = 'futures';
+  } else if (safeMarket === 'US_STOCK') {
+    searchType = 'stocks';
+  } else if (safeMarket === 'INDEX') {
+    searchType = 'index';
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 5_000);
+
+  try {
+    const searchUrl = `https://symbol-search.tradingview.com/symbol_search/v3/?text=${encodeURIComponent(rawQuery)}&hl=0&exchange=${encodeURIComponent(exchangeFilter)}&lang=tr&search_type=${encodeURIComponent(searchType)}&domain=production&sort_by_country=TR`;
+    const upstream = await fetch(searchUrl, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: TRADINGVIEW_REQUEST_HEADERS,
+    });
+
+    const mapped: SearchSymbolItem[] = [];
+    const seen = new Set<string>();
+
+    if (upstream.ok) {
+      const json = (await upstream.json()) as {
+        symbols?: Array<Record<string, unknown>>;
+      };
+      const list = Array.isArray(json?.symbols) ? json.symbols : [];
+
+      for (const rawHit of list) {
+        if (!rawHit || typeof rawHit !== 'object') continue;
+        const item = mapTvSearchHitToItem(rawHit);
+        if (!item) continue;
+        if (safeMarket && item.market !== safeMarket) continue;
+
+        const dedupeKey = `${item.symbol}::${item.market}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        mapped.push(item);
+
+        if (mapped.length >= 16) break;
+      }
+    }
+
+    if (searchCache.size >= MAX_SEARCH_CACHE_ENTRIES) {
+      const oldest = searchCache.keys().next().value;
+      if (typeof oldest === 'string') searchCache.delete(oldest);
+    }
+    searchCache.set(cacheKey, {
+      expiresAt: Date.now() + SEARCH_CACHE_TTL_MS,
+      items: mapped,
+    });
+
+    return {
+      status: 200,
+      headers: { 'Cache-Control': 'public, max-age=120, s-maxage=300' },
+      body: { results: mapped },
+    };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'Bilinmeyen ağ hatası';
+    console.warn(`[UYARI] "${rawQuery}" için canlı sembol araması başarısız oldu: ${reason}`);
+    return {
+      status: 200,
+      headers: { 'Cache-Control': 'no-store' },
+      body: { results: [] },
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 function toJsonResponse(result: MarketApiResult, headOnly = false): Response {
   const headers = new Headers({
     'Content-Type': 'application/json; charset=utf-8',
@@ -755,6 +1042,8 @@ export async function dispatchMarketApiRequest(request: Request): Promise<Respon
     result = await handleMarketLogoRequest(url.searchParams);
   } else if (pathname === '/api/market/details') {
     result = await handleMarketDetailsRequest(url.searchParams);
+  } else if (pathname === '/api/market/search') {
+    result = await handleMarketSearchRequest(url.searchParams);
   } else {
     result = {
       status: 404,

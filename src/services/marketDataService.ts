@@ -21,9 +21,18 @@ import {
   TimeframeKey,
 } from '../types/chart';
 
+interface YahooChartMeta {
+  readonly regularMarketPrice?: number | null;
+  readonly regularMarketDayHigh?: number | null;
+  readonly regularMarketDayLow?: number | null;
+  readonly regularMarketVolume?: number | null;
+  readonly regularMarketTime?: number | null;
+}
+
 interface YahooChartResponse {
   chart?: {
     result?: Array<{
+      meta?: YahooChartMeta;
       timestamp?: Array<number | null>;
       indicators?: {
         quote?: Array<{
@@ -95,6 +104,77 @@ const INSTRUMENT_LOOKUP: ReadonlyMap<string, StockMeta> = (() => {
   return map;
 })();
 
+const DYNAMIC_META_STORAGE_KEY = 'bist_terminal_dynamic_symbols_v1';
+const MAX_DYNAMIC_META_ENTRIES = 120;
+
+const DYNAMIC_INSTRUMENT_REGISTRY = new Map<string, StockMeta>();
+
+function isValidMarketClass(value: unknown): value is MarketAssetClass {
+  return (
+    value === MarketAssetClass.BIST ||
+    value === MarketAssetClass.CRYPTO ||
+    value === MarketAssetClass.FOREX ||
+    value === MarketAssetClass.COMMODITY ||
+    value === MarketAssetClass.US_STOCK ||
+    value === MarketAssetClass.INDEX
+  );
+}
+
+// Canlı aramadan daha önce seçilen katalog dışı enstrümanları bellek + localStorage'dan yükle
+(() => {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const raw = window.localStorage.getItem(DYNAMIC_META_STORAGE_KEY);
+    if (!raw) return;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+    for (const entry of parsed) {
+      if (
+        entry &&
+        typeof entry === 'object' &&
+        typeof (entry as StockMeta).symbol === 'string' &&
+        typeof (entry as StockMeta).yahooSymbol === 'string' &&
+        isValidMarketClass((entry as StockMeta).market)
+      ) {
+        const meta = entry as StockMeta;
+        DYNAMIC_INSTRUMENT_REGISTRY.set(meta.symbol.toUpperCase(), meta);
+      }
+    }
+  } catch {
+    // Bozuk önbellek sessizce yoksayılır
+  }
+})();
+
+/**
+ * Canlı sembol aramasından seçilen katalog dışı bir enstrümanın gerçek borsa,
+ * Yahoo ticker, şirket adı ve logo bilgisini kaydeder.
+ * Mimar Notu: Böylece NASDAQ/NYSE (örn. PLTR) veya katalog dışı BIST (örn. AHGAZ)
+ * hisseleri sayfa yenilendiğinde bile doğru borsa ve logo ile açılır.
+ */
+export function registerDynamicStockMeta(meta: StockMeta): void {
+  const key = meta.symbol.trim().toUpperCase();
+  if (!key || INSTRUMENT_LOOKUP.has(key)) return;
+
+  if (DYNAMIC_INSTRUMENT_REGISTRY.size >= MAX_DYNAMIC_META_ENTRIES) {
+    const oldestKey = DYNAMIC_INSTRUMENT_REGISTRY.keys().next().value;
+    if (typeof oldestKey === 'string') {
+      DYNAMIC_INSTRUMENT_REGISTRY.delete(oldestKey);
+    }
+  }
+  DYNAMIC_INSTRUMENT_REGISTRY.set(key, meta);
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(
+        DYNAMIC_META_STORAGE_KEY,
+        JSON.stringify(Array.from(DYNAMIC_INSTRUMENT_REGISTRY.values()))
+      );
+    } catch {
+      // Depolama kotası aşımında yalnızca bellek içi kayıtla devam et
+    }
+  }
+}
+
 /**
  * Kullanıcıdan gelen piyasa sembolünü temizler ve bilinen bir katalog
  * enstrümanıysa (veya takma adıysa, örn. ALTIN -> XAUUSD, BTC -> BTCUSDT)
@@ -129,11 +209,12 @@ export const sanitizeBistSymbol = sanitizeMarketSymbol;
 
 /**
  * Verilen sembol için tanımlı çoklu piyasa meta verisini döner; katalogda yoksa
- * Yahoo sonekine (-USD, =X, =F, ^, .IS) göre piyasa sınıfını ve hassasiyetini akıllıca çıkarır.
+ * önce canlı aramadan kaydedilen dinamik sicile, ardından Yahoo sonekine göre
+ * piyasa sınıfını ve hassasiyetini akıllıca çıkarır.
  */
 export function resolveStockMeta(symbol: string): StockMeta {
   const clean = sanitizeMarketSymbol(symbol);
-  const found = INSTRUMENT_LOOKUP.get(clean);
+  const found = INSTRUMENT_LOOKUP.get(clean) ?? DYNAMIC_INSTRUMENT_REGISTRY.get(clean);
   if (found) {
     return found;
   }
@@ -485,18 +566,42 @@ export function generateSimulatedBistData(
   return candles;
 }
 
+function isPositiveFinite(val: unknown): val is number {
+  return typeof val === 'number' && Number.isFinite(val) && val > 0;
+}
+
+function getTrtCalendarDayKey(unixSec: number): string {
+  const d = new Date((unixSec + TRT_OFFSET_SEC) * 1000);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+
+function getTrtMondayWeekKey(unixSec: number): string {
+  const d = new Date((unixSec + TRT_OFFSET_SEC) * 1000);
+  const dow = d.getUTCDay();
+  const offsetToMonday = dow === 0 ? 6 : dow - 1;
+  const monday = new Date(
+    Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - offsetToMonday)
+  );
+  return `${monday.getUTCFullYear()}-${String(monday.getUTCMonth() + 1).padStart(2, '0')}-${String(monday.getUTCDate()).padStart(2, '0')}`;
+}
+
 /**
  * Yahoo Finance API ham yanıtını doğrular ve temiz Candle dizisine dönüştürür.
- * Mimar Notu: Yahoo API bazen eksik/null mum verileri dönebilir; tek tek doğrulama
- * yaparak Canvas motoruna NaN sızmasını kesin olarak engelleriz.
+ * Mimar Notu: Yahoo Finance, özellikle BIST (.IS) günlük serilerinde gün sonu
+ * kapanışından sonra son mumda `close: null` döndürüp gerçek kapanışı
+ * `result.meta.regularMarketPrice` alanında verir. Bu nedenle son işlem gününün
+ * kaybolmaması için `meta` verisiyle güvenli tamamlama yapılır ve bölünmüş
+ * aynı gün/hafta son mumları tekilleştirilir.
  */
-function parseYahooChartResponse(
+export function parseYahooChartResponse(
   payload: unknown,
   aggregateFactor: number,
-  meta: StockMeta
+  meta: StockMeta,
+  timeframe: TimeframeKey = TimeframeKey.D1
 ): ReadonlyArray<Candle> {
   const data = payload as YahooChartResponse;
   const result = data?.chart?.result?.[0];
+  const chartMeta = result?.meta;
   const timestamps = result?.timestamp;
   const quote = result?.indicators?.quote?.[0];
 
@@ -511,44 +616,143 @@ function parseYahooChartResponse(
   const closes = quote.close ?? [];
   const volumes = quote.volume ?? [];
 
+  const metaPrice = isPositiveFinite(chartMeta?.regularMarketPrice)
+    ? chartMeta.regularMarketPrice
+    : null;
+  const metaHigh = isPositiveFinite(chartMeta?.regularMarketDayHigh)
+    ? chartMeta.regularMarketDayHigh
+    : null;
+  const metaLow = isPositiveFinite(chartMeta?.regularMarketDayLow)
+    ? chartMeta.regularMarketDayLow
+    : null;
+  const metaVol =
+    typeof chartMeta?.regularMarketVolume === 'number' &&
+    Number.isFinite(chartMeta.regularMarketVolume) &&
+    chartMeta.regularMarketVolume >= 0
+      ? chartMeta.regularMarketVolume
+      : null;
+  const metaTime = isPositiveFinite(chartMeta?.regularMarketTime)
+    ? chartMeta.regularMarketTime
+    : null;
+
   for (let i = 0; i < timestamps.length; i++) {
     const t = timestamps[i];
-    const o = opens[i];
-    const h = highs[i];
-    const l = lows[i];
-    const c = closes[i];
-    const v = volumes[i];
+    if (typeof t !== 'number' || !Number.isFinite(t)) continue;
 
-    if (
-      typeof t !== 'number' ||
-      typeof o !== 'number' ||
-      typeof h !== 'number' ||
-      typeof l !== 'number' ||
-      typeof c !== 'number' ||
-      !Number.isFinite(o) ||
-      !Number.isFinite(h) ||
-      !Number.isFinite(l) ||
-      !Number.isFinite(c) ||
-      o <= 0 ||
-      h <= 0 ||
-      l <= 0 ||
-      c <= 0
-    ) {
+    const isLatestBar = i === timestamps.length - 1;
+    const prevBar = rawCandles.length > 0 ? rawCandles[rawCandles.length - 1] : null;
+    const canRecoverFromMeta =
+      isLatestBar &&
+      metaPrice !== null &&
+      (metaTime === null ||
+        getTrtCalendarDayKey(t) === getTrtCalendarDayKey(metaTime) ||
+        Math.abs(metaTime - t) <= DAY_SECONDS);
+
+    let o = isPositiveFinite(opens[i]) ? opens[i] : null;
+    let h = isPositiveFinite(highs[i]) ? highs[i] : null;
+    let l = isPositiveFinite(lows[i]) ? lows[i] : null;
+    let c = isPositiveFinite(closes[i]) ? closes[i] : null;
+    const rawVol = volumes[i];
+    let v =
+      typeof rawVol === 'number' && Number.isFinite(rawVol) && rawVol >= 0
+        ? rawVol
+        : null;
+
+    if (canRecoverFromMeta && metaPrice !== null) {
+      if (c === null) c = metaPrice;
+      if (o === null) o = prevBar?.close ?? metaPrice;
+      if (h === null) h = metaHigh ?? Math.max(o, c);
+      if (l === null) l = metaLow ?? Math.min(o, c);
+      if ((v === null || v === 0) && metaVol !== null && metaVol > 0) {
+        v = metaVol;
+      }
+    }
+
+    if (o === null || h === null || l === null || c === null) {
       continue;
     }
 
     const safeHigh = Math.max(h, o, c);
     const safeLow = Math.min(l, o, c);
-    const safeVolume = typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
+    const safeVolume = v !== null && v >= 0 ? v : 0;
+
+    // Günlük grafikte son mum için kapanış/güncelleme saatini meta.regularMarketTime ile netleştir
+    const barTime =
+      timeframe === TimeframeKey.D1 &&
+      isLatestBar &&
+      metaTime !== null &&
+      metaTime > t &&
+      getTrtCalendarDayKey(t) === getTrtCalendarDayKey(metaTime)
+        ? metaTime
+        : t;
 
     rawCandles.push({
-      time: t,
+      time: barTime,
       open: o,
       high: safeHigh,
       low: safeLow,
       close: c,
       volume: safeVolume,
     });
+  }
+
+  // Yahoo günlük serisi son işlem gününü tamamen atladıysa ama meta bugüne aitse son mumu ekle
+  if (
+    timeframe === TimeframeKey.D1 &&
+    rawCandles.length > 0 &&
+    metaPrice !== null &&
+    metaTime !== null
+  ) {
+    const lastBar = rawCandles[rawCandles.length - 1];
+    const lastDay = getTrtCalendarDayKey(lastBar.time);
+    const metaDay = getTrtCalendarDayKey(metaTime);
+    if (metaTime > lastBar.time && metaDay > lastDay) {
+      const openEst = lastBar.close;
+      const highEst = Math.max(metaHigh ?? metaPrice, openEst, metaPrice);
+      const lowEst = Math.min(metaLow ?? metaPrice, openEst, metaPrice);
+      rawCandles.push({
+        time: metaTime,
+        open: openEst,
+        high: highEst,
+        low: lowEst,
+        close: metaPrice,
+        volume: metaVol ?? 0,
+      });
+    }
+  }
+
+  // Günlük grafikte Yahoo seans içi mükerrer aynı gün mumu gönderirse tek günde birleştir
+  if (timeframe === TimeframeKey.D1 && rawCandles.length >= 2) {
+    const prev = rawCandles[rawCandles.length - 2];
+    const curr = rawCandles[rawCandles.length - 1];
+    if (getTrtCalendarDayKey(prev.time) === getTrtCalendarDayKey(curr.time)) {
+      rawCandles[rawCandles.length - 2] = {
+        time: Math.max(prev.time, curr.time),
+        open: prev.open,
+        high: Math.max(prev.high, curr.high),
+        low: Math.min(prev.low, curr.low),
+        close: curr.close,
+        volume: Math.max(prev.volume, curr.volume),
+      };
+      rawCandles.pop();
+    }
+  }
+
+  // Haftalık grafikte Yahoo mevcut haftayı iki ayrı parça (Pzt + bugün) gönderirse birleştir
+  if (timeframe === TimeframeKey.W1 && rawCandles.length >= 2) {
+    const prev = rawCandles[rawCandles.length - 2];
+    const curr = rawCandles[rawCandles.length - 1];
+    if (getTrtMondayWeekKey(prev.time) === getTrtMondayWeekKey(curr.time)) {
+      rawCandles[rawCandles.length - 2] = {
+        time: prev.time,
+        open: prev.open,
+        high: Math.max(prev.high, curr.high),
+        low: Math.min(prev.low, curr.low),
+        close: curr.close,
+        volume: prev.volume + curr.volume,
+      };
+      rawCandles.pop();
+    }
   }
 
   if (rawCandles.length < 15) {
@@ -677,7 +881,7 @@ export async function fetchBistMarketData(
     const response = await fetchWithTimeout(serverProxyUrl, 7500);
     if (response.ok) {
       const rawJson: unknown = await response.json();
-      const candles = parseYahooChartResponse(rawJson, spec.aggregateFactor, meta);
+      const candles = parseYahooChartResponse(rawJson, spec.aggregateFactor, meta, timeframe);
       console.info(
         `[BAŞARILI] ${symbol} (${yahooTicker}) canlı verisi yerel sunucu üzerinden yüklendi (${candles.length} mum).`
       );
@@ -712,7 +916,7 @@ export async function fetchBistMarketData(
 
       const rawJson: unknown = await response.json();
       const unwrapped = proxy.unwrap(rawJson);
-      const candles = parseYahooChartResponse(unwrapped, spec.aggregateFactor, meta);
+      const candles = parseYahooChartResponse(unwrapped, spec.aggregateFactor, meta, timeframe);
 
       console.info(
         `[BAŞARILI] ${symbol} (${yahooTicker}) canlı verisi ${proxy.name} üzerinden yüklendi (${candles.length} mum).`
@@ -747,4 +951,116 @@ export async function fetchBistMarketData(
     warningMessage:
       'Ağ kısıtlaması nedeniyle canlı Yahoo Finance verisine ulaşılamadı; gerçekçi simülasyon aktif.',
   };
+}
+
+interface RemoteSearchApiItem {
+  readonly symbol?: unknown;
+  readonly yahooSymbol?: unknown;
+  readonly name?: unknown;
+  readonly exchange?: unknown;
+  readonly market?: unknown;
+  readonly currency?: unknown;
+  readonly currencySymbol?: unknown;
+  readonly decimals?: unknown;
+  readonly logoId?: unknown;
+  readonly secondaryLogoId?: unknown;
+}
+
+const remoteSearchClientCache = new Map<string, ReadonlyArray<StockMeta>>();
+
+/**
+ * `/api/market/search` üzerinden katalog dışı tüm BIST, ABD, Kripto, Forex ve
+ * Endeks enstrümanlarını canlı olarak arar.
+ * Mimar Notu: İptal edilebilir `AbortSignal` ve istemci önbelleği sayesinde hızlı
+ * yazma sırasında eski isteklerin yeni sonuçları ezmesi (race condition) önlenir.
+ */
+export async function searchRemoteSymbols(
+  rawQuery: string,
+  market: MarketAssetClass | 'ALL' = 'ALL',
+  signal?: AbortSignal
+): Promise<ReadonlyArray<StockMeta>> {
+  const q = rawQuery.trim();
+  if (q.length < 2) return [];
+
+  const marketParam = market === 'ALL' ? '' : market;
+  const cacheKey = `${q.toUpperCase()}::${marketParam}`;
+  const cached = remoteSearchClientCache.get(cacheKey);
+  if (cached) return cached;
+
+  const url = `/api/market/search?q=${encodeURIComponent(q)}${
+    marketParam ? `&market=${encodeURIComponent(marketParam)}` : ''
+  }`;
+
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) return [];
+
+    const json = (await response.json()) as { results?: RemoteSearchApiItem[] };
+    const rawList = Array.isArray(json?.results) ? json.results : [];
+    const results: StockMeta[] = [];
+
+    for (const item of rawList) {
+      if (
+        !item ||
+        typeof item.symbol !== 'string' ||
+        typeof item.yahooSymbol !== 'string' ||
+        !isValidMarketClass(item.market)
+      ) {
+        continue;
+      }
+
+      const seed = hashString(item.symbol);
+      const isCrypto = item.market === MarketAssetClass.CRYPTO;
+      const isForex = item.market === MarketAssetClass.FOREX;
+
+      const meta: StockMeta = {
+        symbol: item.symbol,
+        yahooSymbol: item.yahooSymbol,
+        market: item.market,
+        exchange: typeof item.exchange === 'string' && item.exchange ? item.exchange : item.market,
+        currency: typeof item.currency === 'string' && item.currency ? item.currency : 'TRY',
+        currencySymbol: typeof item.currencySymbol === 'string' ? item.currencySymbol : '',
+        decimals: typeof item.decimals === 'number' && Number.isFinite(item.decimals) ? item.decimals : 2,
+        name: typeof item.name === 'string' && item.name ? item.name : item.symbol,
+        sector:
+          item.market === MarketAssetClass.BIST
+            ? 'BIST'
+            : item.market === MarketAssetClass.US_STOCK
+              ? 'ABD Hisse'
+              : item.market === MarketAssetClass.CRYPTO
+                ? 'Kripto Para'
+                : item.market === MarketAssetClass.FOREX
+                  ? 'Forex'
+                  : item.market === MarketAssetClass.COMMODITY
+                    ? 'Emtia'
+                    : 'Endeks',
+        basePrice: isForex ? 1.05 : Number((25 + (seed % 240)).toFixed(2)),
+        dailyVolatility: isCrypto ? 0.045 : isForex ? 0.006 : 0.024,
+        avgVolume: 5_000_000 + (seed % 20_000_000),
+        logoId: typeof item.logoId === 'string' && item.logoId ? item.logoId : undefined,
+        secondaryLogoId:
+          typeof item.secondaryLogoId === 'string' && item.secondaryLogoId
+            ? item.secondaryLogoId
+            : undefined,
+      };
+      results.push(meta);
+    }
+
+    if (remoteSearchClientCache.size >= 120) {
+      const oldest = remoteSearchClientCache.keys().next().value;
+      if (typeof oldest === 'string') remoteSearchClientCache.delete(oldest);
+    }
+    remoteSearchClientCache.set(cacheKey, results);
+    return results;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return [];
+    }
+    console.warn('[UYARI] Canlı sembol arama servisine ulaşılamadı; yerel katalog kullanılıyor.');
+    return [];
+  }
 }

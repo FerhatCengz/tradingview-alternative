@@ -101,8 +101,10 @@ import {
 } from './constants/pineTemplates';
 import {
   fetchBistMarketData,
+  registerDynamicStockMeta,
   resolveStockMeta,
   sanitizeBistSymbol,
+  searchRemoteSymbols,
 } from './services/marketDataService';
 import {
   ActiveIndicator,
@@ -123,6 +125,7 @@ import {
   MarketAssetClass,
   MeasureOverlay,
   MultiChartConfig,
+  StockMeta,
   SyncedTimeRange,
   TimeframeKey,
   ViewportState,
@@ -491,6 +494,8 @@ export default function App() {
   const [stockMenuOpen, setStockMenuOpen] = useState<boolean>(false);
   const [stockQuery, setStockQuery] = useState<string>('');
   const [selectedMarketTab, setSelectedMarketTab] = useState<'ALL' | MarketAssetClass>('ALL');
+  const [remoteStockResults, setRemoteStockResults] = useState<ReadonlyArray<StockMeta>>([]);
+  const [isSearchingRemoteStocks, setIsSearchingRemoteStocks] = useState<boolean>(false);
   const [chartStyleMenuOpen, setChartStyleMenuOpen] = useState<boolean>(false);
   const [indicatorsModalOpen, setIndicatorsModalOpen] = useState<boolean>(false);
   const [saveMenuOpen, setSaveMenuOpen] = useState<boolean>(false);
@@ -1665,10 +1670,14 @@ export default function App() {
 
   // --- Hisse & Kategorili İzleme Listesi İşleyicileri ---
   const handleSelectStock = useCallback(
-    (rawTicker: string) => {
-      const clean = sanitizeBistSymbol(rawTicker);
+    (rawTicker: string, matchedMeta?: StockMeta) => {
+      if (matchedMeta) {
+        registerDynamicStockMeta(matchedMeta);
+      }
+      const clean = matchedMeta ? matchedMeta.symbol : sanitizeBistSymbol(rawTicker);
       setSymbol(clean);
       setStockQuery('');
+      setRemoteStockResults([]);
       setStockMenuOpen(false);
     },
     [setSymbol]
@@ -3477,9 +3486,40 @@ export default function App() {
     visiblePaneCount,
   ]);
 
+  // Katalogda olmayan BIST/ABD/Kripto/Forex sembollerini (örn. AHGAZ, MIATK, PLTR) canlı ara
+  useEffect(() => {
+    const trimmed = stockQuery.trim();
+    if (!stockMenuOpen || trimmed.length < 2) {
+      setRemoteStockResults([]);
+      setIsSearchingRemoteStocks(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setIsSearchingRemoteStocks(true);
+    const timerId = window.setTimeout(() => {
+      searchRemoteSymbols(trimmed, selectedMarketTab, controller.signal)
+        .then((results) => {
+          if (!controller.signal.aborted) {
+            setRemoteStockResults(results);
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setIsSearchingRemoteStocks(false);
+          }
+        });
+    }, 220);
+
+    return () => {
+      window.clearTimeout(timerId);
+      controller.abort();
+    };
+  }, [stockMenuOpen, stockQuery, selectedMarketTab]);
+
   const filteredStocks = useMemo(() => {
     const q = stockQuery.trim().toUpperCase();
-    return DEFAULT_BIST_STOCKS.filter((s) => {
+    const localMatches = DEFAULT_BIST_STOCKS.filter((s) => {
       if (selectedMarketTab !== 'ALL' && s.market !== selectedMarketTab) return false;
       if (!q) return true;
       return (
@@ -3491,7 +3531,22 @@ export default function App() {
         (s.aliases?.some((a) => a.toUpperCase().includes(q)) ?? false)
       );
     });
-  }, [stockQuery, selectedMarketTab]);
+
+    if (!q || remoteStockResults.length === 0) {
+      return localMatches;
+    }
+
+    const seen = new Set<string>(localMatches.map((s) => `${s.symbol}::${s.market}`));
+    const merged: StockMeta[] = [...localMatches];
+    for (const remote of remoteStockResults) {
+      if (selectedMarketTab !== 'ALL' && remote.market !== selectedMarketTab) continue;
+      const key = `${remote.symbol}::${remote.market}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(remote);
+    }
+    return merged;
+  }, [stockQuery, selectedMarketTab, remoteStockResults]);
 
   const handleToggleIndicator = useCallback(
     (id: IndicatorId) => {
@@ -4829,9 +4884,9 @@ export default function App() {
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    const firstHit = filteredStocks[0]?.symbol;
+                    const firstHit = filteredStocks[0];
                     if (stockQuery.trim()) {
-                      handleSelectStock(firstHit ?? stockQuery);
+                      handleSelectStock(firstHit?.symbol ?? stockQuery, firstHit);
                     }
                   }}
                   className="p-2 border-b border-[#2a2e39] flex items-center gap-2 bg-[#131722]"
@@ -4890,7 +4945,7 @@ export default function App() {
                 </div>
 
                 {stockQuery.trim().length >= 2 &&
-                  !DEFAULT_BIST_STOCKS.some(
+                  !filteredStocks.some(
                     (s) => s.symbol === sanitizeBistSymbol(stockQuery)
                   ) && (
                     <button
@@ -4911,27 +4966,36 @@ export default function App() {
                 <div className="max-h-80 overflow-y-auto py-1">
                   {filteredStocks.length === 0 ? (
                     <div className="px-3 py-6 text-center text-xs text-[#787b86]">
-                      Eşleşen enstrüman bulunamadı. Özel Yahoo kodu (örn.{' '}
-                      <span className="font-mono text-[#d1d4dc]">PEPE-USD</span>,{' '}
-                      <span className="font-mono text-[#d1d4dc]">KRDMD</span>,{' '}
-                      <span className="font-mono text-[#d1d4dc]">USDSEK=X</span>) yazıp Enter’a
-                      basabilirsiniz.
+                      {isSearchingRemoteStocks ? (
+                        <span className="text-[#b2b5be]">
+                          Canlı borsa kataloğunda aranıyor...
+                        </span>
+                      ) : (
+                        <>
+                          Eşleşen enstrüman bulunamadı. Özel Yahoo kodu (örn.{' '}
+                          <span className="font-mono text-[#d1d4dc]">PEPE-USD</span>,{' '}
+                          <span className="font-mono text-[#d1d4dc]">KRDMD</span>,{' '}
+                          <span className="font-mono text-[#d1d4dc]">USDSEK=X</span>) yazıp Enter’a
+                          basabilirsiniz.
+                        </>
+                      )}
                     </div>
                   ) : (
-                    filteredStocks.map((item) => {
-                      const isActive = item.symbol === symbol;
-                      const mMeta = MARKET_CLASS_META[item.market];
-                      return (
-                        <button
-                          key={item.symbol}
-                          type="button"
-                          onClick={() => handleSelectStock(item.symbol)}
-                          className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                            isActive
-                              ? 'bg-[#2962ff]/20 text-[#f0f3fa]'
-                              : 'hover:bg-[#2a2e39] text-[#d1d4dc]'
-                          }`}
-                        >
+                    <>
+                      {filteredStocks.map((item) => {
+                        const isActive = item.symbol === symbol;
+                        const mMeta = MARKET_CLASS_META[item.market];
+                        return (
+                          <button
+                            key={`${item.symbol}::${item.market}`}
+                            type="button"
+                            onClick={() => handleSelectStock(item.symbol, item)}
+                            className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                              isActive
+                                ? 'bg-[#2962ff]/20 text-[#f0f3fa]'
+                                : 'hover:bg-[#2a2e39] text-[#d1d4dc]'
+                            }`}
+                          >
                           <div className="flex items-center gap-2.5 min-w-0">
                             <SymbolLogo
                               symbol={item.symbol}
@@ -4954,9 +5018,15 @@ export default function App() {
                               {item.exchange}
                             </span>
                           </div>
-                        </button>
-                      );
-                    })
+                          </button>
+                        );
+                      })}
+                      {isSearchingRemoteStocks && (
+                        <div className="px-3 py-1.5 text-center text-[11px] text-[#787b86] border-t border-[#2a2e39]/60">
+                          Diğer eşleşen enstrümanlar aranıyor...
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               </div>

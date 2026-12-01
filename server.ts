@@ -14,6 +14,7 @@ import {
   handleMarketChartRequest,
   handleMarketDetailsRequest,
   handleMarketLogoRequest,
+  handleMarketSearchRequest,
 } from './shared/marketApi.ts';
 import type { MarketApiResult } from './shared/marketApi.ts';
 
@@ -60,6 +61,11 @@ async function startServer(): Promise<void> {
 
   app.get('/api/market/details', async (req: Request, res: Response) => {
     const result = await handleMarketDetailsRequest(extractSearchParams(req));
+    sendMarketResult(res, result);
+  });
+
+  app.get('/api/market/search', async (req: Request, res: Response) => {
+    const result = await handleMarketSearchRequest(extractSearchParams(req));
     sendMarketResult(res, result);
   });
 

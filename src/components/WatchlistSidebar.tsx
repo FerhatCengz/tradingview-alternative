@@ -26,10 +26,12 @@ import {
 } from '../constants/market';
 import {
   generateSimulatedBistData,
+  registerDynamicStockMeta,
   resolveStockMeta,
   sanitizeBistSymbol,
+  searchRemoteSymbols,
 } from '../services/marketDataService';
-import { Candle, TimeframeKey, WatchlistCategory, WatchlistEntry } from '../types/chart';
+import { Candle, StockMeta, TimeframeKey, WatchlistCategory, WatchlistEntry } from '../types/chart';
 import { formatAssetPrice } from '../utils/chartGeometry';
 import { SymbolDetailsPanel } from './SymbolDetailsPanel';
 import { SymbolLogo } from './SymbolLogo';
@@ -93,6 +95,7 @@ export function WatchlistSidebar({
 }: WatchlistSidebarProps) {
   const [addingSymbolOpen, setAddingSymbolOpen] = useState(false);
   const [newTicker, setNewTicker] = useState('');
+  const [remoteTickerHits, setRemoteTickerHits] = useState<ReadonlyArray<StockMeta>>([]);
   const [targetCategoryId, setTargetCategoryId] = useState<string>(activeCategoryId);
 
   const [addingCategoryOpen, setAddingCategoryOpen] = useState(false);
@@ -262,20 +265,54 @@ export function WatchlistSidebar({
     return map;
   }, [categories, activeSymbol, activeCandles]);
 
+  useEffect(() => {
+    const trimmed = newTicker.trim();
+    if (!addingSymbolOpen || trimmed.length < 2) {
+      setRemoteTickerHits([]);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timerId = window.setTimeout(() => {
+      searchRemoteSymbols(trimmed, 'ALL', controller.signal).then((hits) => {
+        if (!controller.signal.aborted) {
+          setRemoteTickerHits(hits);
+        }
+      });
+    }, 220);
+
+    return () => {
+      window.clearTimeout(timerId);
+      controller.abort();
+    };
+  }, [addingSymbolOpen, newTicker]);
+
   const tickerSuggestions = useMemo(() => {
     const q = newTicker.trim().toUpperCase();
     if (!q) return [];
-    return DEFAULT_BIST_STOCKS.filter(
+    const localHits = DEFAULT_BIST_STOCKS.filter(
       (s) =>
         s.symbol.includes(q) ||
         s.name.toUpperCase().includes(q) ||
         s.exchange.toUpperCase().includes(q) ||
         (s.aliases?.some((a) => a.toUpperCase().includes(q)) ?? false)
-    ).slice(0, 6);
-  }, [newTicker]);
+    );
+    const seen = new Set<string>(localHits.map((s) => `${s.symbol}::${s.market}`));
+    const merged: StockMeta[] = [...localHits];
+    for (const remote of remoteTickerHits) {
+      const key = `${remote.symbol}::${remote.market}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(remote);
+    }
+    return merged.slice(0, 8);
+  }, [newTicker, remoteTickerHits]);
 
-  const addSymbolAndClose = (rawSym: string) => {
-    const cleaned = sanitizeBistSymbol(rawSym);
+  const addSymbolAndClose = (rawSym: string, matchedMeta?: StockMeta) => {
+    if (matchedMeta) {
+      registerDynamicStockMeta(matchedMeta);
+    }
+    const cleaned = matchedMeta ? matchedMeta.symbol : sanitizeBistSymbol(rawSym);
     if (cleaned.length >= 2) {
       const destId = categories.some((c) => c.id === targetCategoryId)
         ? targetCategoryId
@@ -284,14 +321,15 @@ export function WatchlistSidebar({
         onAddSymbolToCategory(cleaned, destId);
       }
       setNewTicker('');
+      setRemoteTickerHits([]);
       setAddingSymbolOpen(false);
     }
   };
 
   const handleAddSymbolSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const firstMatch = tickerSuggestions[0]?.symbol;
-    addSymbolAndClose(firstMatch ?? newTicker);
+    const firstMatch = tickerSuggestions[0];
+    addSymbolAndClose(firstMatch?.symbol ?? newTicker, firstMatch);
   };
 
   const handleCreateCategorySubmit = (e: React.FormEvent) => {
@@ -460,9 +498,9 @@ export function WatchlistSidebar({
                 const mMeta = MARKET_CLASS_META[item.market];
                 return (
                   <button
-                    key={item.symbol}
+                    key={`${item.symbol}::${item.market}`}
                     type="button"
-                    onClick={() => addSymbolAndClose(item.symbol)}
+                    onClick={() => addSymbolAndClose(item.symbol, item)}
                     className="w-full px-2 py-1 text-left flex items-center justify-between gap-1.5 hover:bg-[#2a2e39] text-[11px] cursor-pointer"
                   >
                     <div className="flex items-center gap-1.5 min-w-0">
