@@ -94,6 +94,26 @@ export function computeFibonacciHorizontalBounds(
 }
 
 /**
+ * Kanvas genişliğine göre sağ fiyat ekseni genişliğini döndürür.
+ * Mimar Notu: Mobil ve dar çoklu grafik panellerinde fiyat ölçeğinin grafik
+ * alanını gereksiz daraltmaması için kompakt (50px) genişliğe geçilir.
+ */
+export function getResponsivePriceAxisWidth(canvasWidth: number): number {
+  return canvasWidth < CHART_LIMITS.COMPACT_AXIS_BREAKPOINT_PX
+    ? CHART_LIMITS.PRICE_AXIS_WIDTH_COMPACT
+    : CHART_LIMITS.PRICE_AXIS_WIDTH;
+}
+
+/**
+ * Kanvas genişliğine göre alt zaman ekseni yüksekliğini döndürür.
+ */
+export function getResponsiveTimeAxisHeight(canvasWidth: number): number {
+  return canvasWidth < CHART_LIMITS.COMPACT_AXIS_BREAKPOINT_PX
+    ? CHART_LIMITS.TIME_AXIS_HEIGHT_COMPACT
+    : CHART_LIMITS.TIME_AXIS_HEIGHT;
+}
+
+/**
  * Ana grafik, yerleşik alt paneller (Hacim, RSI, MACD, vb.) ve overlay=false olan
  * Pine Script alt panellerinin piksel sınırlarını dinamik olarak hesaplar.
  * Mimar Notu: TradingView standardında kullanıcı tanımlı alt panel oranlarını,
@@ -108,8 +128,8 @@ export function computeChartLayout(
 ): ChartLayout {
   const safeW = Math.max(width, 200);
   const safeH = Math.max(height, 180);
-  const priceAxisWidth = CHART_LIMITS.PRICE_AXIS_WIDTH;
-  const timeAxisHeight = CHART_LIMITS.TIME_AXIS_HEIGHT;
+  const priceAxisWidth = getResponsivePriceAxisWidth(safeW);
+  const timeAxisHeight = getResponsiveTimeAxisHeight(safeW);
 
   const plotWidth = Math.max(80, safeW - priceAxisWidth);
   const totalPlotHeight = Math.max(90, safeH - timeAxisHeight);

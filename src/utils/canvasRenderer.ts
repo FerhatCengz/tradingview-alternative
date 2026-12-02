@@ -3037,23 +3037,31 @@ function drawRightAxis(
 ): void {
   const axisX = layout.mainPane.width;
   const axisW = layout.priceAxisWidth;
+  // Mimar Notu: Dar/mobil kanvaslarda (<= 54px eksen) daha ince tipografi ve
+  // sıkı iç boşluk kullanılarak hem fiyat okunurluğu hem mum alanı maksimize edilir.
+  const isCompactAxis = axisW <= CHART_LIMITS.PRICE_AXIS_WIDTH_COMPACT + 4;
+  const tickPadX = isCompactAxis ? 5 : 6;
+  const maxLabelW = Math.max(24, axisW - tickPadX - 2);
+  const tickFont = isCompactAxis ? FONT_MONO_10 : FONT_MONO_11;
 
   ctx.fillStyle = TV_COLORS.BG_CANVAS;
   ctx.fillRect(axisX + 1, 0, axisW - 1, layout.height - layout.timeAxisHeight);
 
-  ctx.font = FONT_MONO_11;
+  ctx.font = tickFont;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
 
   if (layout.mainPane.height > 4) {
     ctx.fillStyle = TV_COLORS.TEXT_SECONDARY;
+    const edgeMargin = isCompactAxis ? 8 : 10;
     for (const tick of priceTicks) {
       const y = priceToY(tick, minPrice, maxPrice, layout.mainPane, viewport.logScale);
-      if (y < 10 || y > layout.mainPane.height - 10) continue;
+      if (y < edgeMargin || y > layout.mainPane.height - edgeMargin) continue;
       ctx.fillText(
         formatAxisPrice(tick, viewport.percentScale, percentBasePrice, priceDecimals),
-        axisX + 8,
-        y
+        axisX + tickPadX,
+        y,
+        maxLabelW
       );
     }
 
@@ -3070,7 +3078,8 @@ function drawRightAxis(
         axisW - 2,
         formatAxisPrice(d.price, viewport.percentScale, percentBasePrice, priceDecimals),
         d.color,
-        '#ffffff'
+        '#ffffff',
+        isCompactAxis
       );
     }
 
@@ -3086,7 +3095,8 @@ function drawRightAxis(
         axisW - 2,
         formatAxisPrice(lastCandle.close, viewport.percentScale, percentBasePrice, priceDecimals),
         bg,
-        '#ffffff'
+        '#ffffff',
+        isCompactAxis
       );
     }
   }
@@ -3116,7 +3126,7 @@ function drawRightAxis(
         scale.padBottom
       );
       if (ty < scale.pane.y + 8 || ty > scale.pane.y + scale.pane.height - 6) continue;
-      ctx.fillText(scale.formatVal(tick), axisX + 8, ty);
+      ctx.fillText(scale.formatVal(tick), axisX + tickPadX, ty, maxLabelW);
     }
 
     if (scale.lastVal !== null && Number.isFinite(scale.lastVal)) {
@@ -3129,8 +3139,8 @@ function drawRightAxis(
         scale.padBottom
       );
       const clampedLy = Math.max(
-        scale.pane.y + 10,
-        Math.min(scale.pane.y + scale.pane.height - 10, ly)
+        scale.pane.y + 9,
+        Math.min(scale.pane.y + scale.pane.height - 9, ly)
       );
       drawAxisBadge(
         ctx,
@@ -3139,7 +3149,8 @@ function drawRightAxis(
         axisW - 2,
         scale.formatVal(scale.lastVal),
         scale.badgeColor,
-        '#ffffff'
+        '#ffffff',
+        isCompactAxis
       );
     }
   }
@@ -3155,7 +3166,8 @@ function drawRightAxis(
         axisW - 2,
         formatAxisPrice(p, viewport.percentScale, percentBasePrice, priceDecimals),
         TV_COLORS.LABEL_BG,
-        TV_COLORS.TEXT_BRIGHT
+        TV_COLORS.TEXT_BRIGHT,
+        isCompactAxis
       );
     } else {
       const scale = subPaneScales.get(crosshair.activePane);
@@ -3170,7 +3182,8 @@ function drawRightAxis(
           axisW - 2,
           scale.formatVal(val),
           TV_COLORS.LABEL_BG,
-          TV_COLORS.TEXT_BRIGHT
+          TV_COLORS.TEXT_BRIGHT,
+          isCompactAxis
         );
       }
     }
@@ -3184,16 +3197,19 @@ function drawAxisBadge(
   width: number,
   text: string,
   bgColor: string,
-  textColor: string
+  textColor: string,
+  compact = false
 ): void {
-  const height = 20;
+  const height = compact ? 17 : 19;
+  const padX = compact ? 4 : 6;
+  const maxTextW = Math.max(20, width - padX - 2);
   ctx.fillStyle = bgColor;
   ctx.fillRect(x, Math.round(centerY - height / 2), width, height);
   ctx.fillStyle = textColor;
-  ctx.font = FONT_MONO_11;
+  ctx.font = compact ? FONT_MONO_10 : FONT_MONO_11;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, x + 7, Math.round(centerY));
+  ctx.fillText(text, x + padX, Math.round(centerY), maxTextW);
 }
 
 function drawBottomTimeAxis(
@@ -3207,11 +3223,13 @@ function drawBottomTimeAxis(
   crosshair: CrosshairState
 ): void {
   const axisY = layout.height - layout.timeAxisHeight;
+  const isCompactTime = layout.width < CHART_LIMITS.COMPACT_AXIS_BREAKPOINT_PX;
+  const timeFont = isCompactTime ? FONT_MONO_10 : FONT_MONO_11;
 
   ctx.fillStyle = TV_COLORS.BG_CANVAS;
   ctx.fillRect(0, axisY + 1, layout.width, layout.timeAxisHeight - 1);
 
-  ctx.font = FONT_MONO_11;
+  ctx.font = timeFont;
   ctx.fillStyle = TV_COLORS.TEXT_SECONDARY;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -3225,7 +3243,7 @@ function drawBottomTimeAxis(
   for (const idx of timeTicks) {
     if (idx < 0 || idx >= candles.length) continue;
     const x = indexToX(idx, candles.length, viewport, layout.mainPane.width);
-    if (x < 32 || x > layout.mainPane.width - 32) continue;
+    if (x < 28 || x > layout.mainPane.width - 28) continue;
 
     const currentDayKey = getIstanbulDayKey(candles[idx].time);
     const isDayTransition = isIntraday && (prevDayKey === null || currentDayKey !== prevDayKey);
@@ -3247,10 +3265,11 @@ function drawBottomTimeAxis(
     const x = indexToX(d.index, candles.length, viewport, layout.mainPane.width);
     if (x < 0 || x > layout.mainPane.width) continue;
     const label = formatCandleTimestamp(candles[roundedIdx].time, timeframe, true);
-    const boxW = ctx.measureText(label).width + 14;
+    ctx.font = timeFont;
+    const boxW = ctx.measureText(label).width + (isCompactTime ? 10 : 14);
     const boxX = Math.max(2, Math.min(layout.mainPane.width - boxW - 2, x - boxW / 2));
     ctx.fillStyle = d.color;
-    ctx.fillRect(boxX, axisY + 3, boxW, layout.timeAxisHeight - 6);
+    ctx.fillRect(boxX, axisY + 2, boxW, layout.timeAxisHeight - 4);
     ctx.fillStyle = '#ffffff';
     ctx.fillText(label, boxX + boxW / 2, axisY + layout.timeAxisHeight / 2);
   }
@@ -3264,15 +3283,15 @@ function drawBottomTimeAxis(
   ) {
     const hoveredCandle = candles[crosshair.hoveredIndex];
     const detailedLabel = formatCandleTimestamp(hoveredCandle.time, timeframe, true);
-    ctx.font = FONT_MONO_11;
-    const boxW = ctx.measureText(detailedLabel).width + 18;
+    ctx.font = timeFont;
+    const boxW = ctx.measureText(detailedLabel).width + (isCompactTime ? 12 : 18);
     const boxX = Math.max(
       2,
       Math.min(layout.mainPane.width - boxW - 2, crosshair.x - boxW / 2)
     );
 
     ctx.fillStyle = TV_COLORS.LABEL_BG;
-    ctx.fillRect(boxX, axisY + 3, boxW, layout.timeAxisHeight - 6);
+    ctx.fillRect(boxX, axisY + 2, boxW, layout.timeAxisHeight - 4);
     ctx.fillStyle = TV_COLORS.TEXT_BRIGHT;
     ctx.textAlign = 'center';
     ctx.fillText(detailedLabel, boxX + boxW / 2, axisY + layout.timeAxisHeight / 2);

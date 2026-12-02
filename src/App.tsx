@@ -152,6 +152,7 @@ import {
   formatCandleTimestamp,
   formatTryPrice,
   formatVolumeCompact,
+  getResponsivePriceAxisWidth,
   hitTestDrawings,
   indexToTimestamp,
   indexToX,
@@ -1210,7 +1211,7 @@ export default function App() {
         const targetIdx = Math.max(0, Math.min(result.candles.length - 1, Math.round(rawIdx)));
         const lastIdx = result.candles.length - 1;
         const spacing = INITIAL_VIEWPORT.candleSpacing;
-        const plotW = Math.max(200, canvasSize.width - CHART_LIMITS.PRICE_AXIS_WIDTH);
+        const plotW = Math.max(200, canvasSize.width - getResponsivePriceAxisWidth(canvasSize.width));
         const desiredOffset = (plotW * 0.5) / spacing - (lastIdx - targetIdx);
         const clamped = clampRightOffset(desiredOffset, result.candles.length, plotW, spacing);
 
@@ -5174,10 +5175,10 @@ export default function App() {
       className="flex flex-col h-[100dvh] w-full bg-[#131722] text-[#d1d4dc] overflow-hidden outline-none"
     >
       {/* ==================== TRADINGVIEW ÜST ARAÇ ÇUBUĞU ==================== */}
-      <header className="shrink-0 bg-[#1e222d] border-b border-[#2a2e39] pt-safe pl-safe pr-safe z-30">
-        <div className="h-12 md:h-11 px-2 flex items-center justify-between gap-1.5">
+      <header className="shrink-0 bg-[#181c27] md:bg-[#1e222d] border-b border-[#2a2e39] pt-safe pl-safe pr-safe z-30">
+        <div className="h-12 md:h-11 px-2.5 md:px-2 flex items-center justify-between gap-2 md:gap-1.5">
         {/* Sol Grup: Sembol · Zaman Dilimi · Grafik Stili · Göstergeler · Tekrar · Geri/İleri · Kaydet */}
-        <div className="flex items-center gap-1 min-w-0">
+        <div className="flex items-center gap-1.5 md:gap-1 min-w-0">
           {/* Çoklu Piyasa Sembol Arama & Seçim Kutusu (BIST · Kripto · Forex · Emtia · ABD · Endeks) */}
           <div className="relative shrink-0" ref={stockDropdownRef}>
             <button
@@ -5186,17 +5187,30 @@ export default function App() {
                 setMobileTimeframePopoverOpen(false);
                 setStockMenuOpen((prev) => !prev);
               }}
-              className="flex items-center gap-1.5 h-9 md:h-8 px-2.5 md:px-2 rounded-lg md:rounded bg-[#131722] hover:bg-[#2a2e39] border border-[#2a2e39] text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="flex items-center gap-2 md:gap-1.5 h-9 md:h-8 px-1.5 -ml-1 md:ml-0 md:px-2 rounded-lg md:rounded bg-transparent md:bg-[#131722] active:bg-[#2a2e39]/80 hover:bg-[#2a2e39] border border-transparent md:border-[#2a2e39] text-[#f0f3fa] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               title="Sembol ara: BIST, Kripto, Forex, Emtia, ABD Hisse, Endeks (Klavyeden doğrudan yazabilirsiniz)"
             >
-              <SymbolLogo symbol={stockMeta.symbol} meta={stockMeta} size="sm" ringColor="#131722" />
-              <span className="font-mono font-semibold text-sm md:text-sm tracking-tight">{symbol}</span>
+              <SymbolLogo symbol={stockMeta.symbol} meta={stockMeta} size="sm" ringColor="#181c27" />
+              {/* Mobil: 2 satırlı kompakt sembol + şirket/piyasa alt başlığı */}
+              <div className="flex flex-col items-start text-left md:hidden min-w-0">
+                <div className="flex items-center gap-0.5 leading-none">
+                  <span className="font-mono font-bold text-[13.5px] tracking-tight text-[#f0f3fa]">
+                    {symbol}
+                  </span>
+                  <ChevronDown className="w-3 h-3 text-[#787b86] shrink-0" />
+                </div>
+                <span className="text-[10px] leading-tight text-[#787b86] truncate max-w-[104px] mt-0.5">
+                  {stockMeta.name}
+                </span>
+              </div>
+              {/* Masaüstü: Tek satırlı TradingView sembol rozeti */}
+              <span className="hidden md:inline font-mono font-semibold text-sm tracking-tight">{symbol}</span>
               <span
                 className={`px-1 py-0.2 rounded border text-[9px] font-mono hidden xl:inline ${MARKET_CLASS_META[stockMeta.market].badgeClass}`}
               >
                 {stockMeta.exchange}
               </span>
-              <ChevronDown className="w-3.5 h-3.5 text-[#787b86]" />
+              <ChevronDown className="hidden md:block w-3.5 h-3.5 text-[#787b86]" />
             </button>
 
             {stockMenuOpen && (
@@ -5368,24 +5382,26 @@ export default function App() {
 
           <div className="h-5 w-px bg-[#2a2e39] shrink-0 hidden md:block" />
 
-          {/* Mobil Hızlı Zaman Dilimi Seçici (Tek Dokunuşlu Açılır Kutu) */}
+          <div className="h-5 w-px bg-[#2a2e39]/75 shrink-0 md:hidden" />
+
+          {/* Mobil Hızlı Zaman Dilimi Seçici (Kompakt Tek Dokunuşlu Açılır Kutu) */}
           <div className="relative md:hidden shrink-0">
             <button
               type="button"
               onClick={() => setMobileTimeframePopoverOpen((prev) => !prev)}
               aria-label="Zaman dilimi seç"
-              className="h-9 px-2.5 rounded-lg bg-[#131722] border border-[#2a2e39] font-mono text-xs font-semibold text-[#60a5fa] flex items-center gap-1 cursor-pointer"
+              className="h-7 px-2 rounded-md bg-[#2962ff]/12 active:bg-[#2962ff]/25 border border-[#2962ff]/30 font-mono text-[11px] font-semibold text-[#60a5fa] flex items-center gap-0.5 cursor-pointer"
             >
               <span>{TIMEFRAME_SPECS[timeframe].label}</span>
               {isLoadingData ? (
-                <RefreshCw className="w-3 h-3 animate-spin" />
+                <RefreshCw className="w-2.5 h-2.5 animate-spin" />
               ) : (
-                <ChevronDown className="w-3 h-3 text-[#787b86]" />
+                <ChevronDown className="w-3 h-3 text-[#60a5fa]/75" />
               )}
             </button>
 
             {mobileTimeframePopoverOpen && (
-              <div className="absolute left-0 top-11 p-1.5 bg-[#1e222d] border border-[#2a2e39] rounded-xl shadow-2xl flex items-center gap-1 z-50">
+              <div className="absolute left-0 top-9 p-1.5 bg-[#1e222d] border border-[#2a2e39] rounded-xl shadow-2xl flex items-center gap-1 z-50">
                 {TIMEFRAME_ORDER.map((tf) => {
                   const spec = TIMEFRAME_SPECS[tf];
                   const isSelected = timeframe === tf;
@@ -5397,7 +5413,7 @@ export default function App() {
                         setTimeframe(tf);
                         setMobileTimeframePopoverOpen(false);
                       }}
-                      className={`min-h-[40px] min-w-[42px] px-2 rounded-lg font-mono text-xs font-semibold transition-colors cursor-pointer ${
+                      className={`min-h-[38px] min-w-[40px] px-2 rounded-lg font-mono text-xs font-semibold transition-colors cursor-pointer ${
                         isSelected
                           ? 'bg-[#2962ff] text-white'
                           : 'bg-[#131722] text-[#d1d4dc] active:bg-[#2a2e39]'
@@ -5410,23 +5426,6 @@ export default function App() {
               </div>
             )}
           </div>
-
-          {/* Mobil Canlı Fiyat & Değişim Özeti (Üst Çubukta Net ve Taşmayan Görünüm) */}
-          {hudCandleData && (
-            <div className="md:hidden flex flex-col min-[400px]:flex-row min-[400px]:items-baseline gap-x-1.5 pl-1 font-mono tabular-nums min-w-0 overflow-hidden leading-tight">
-              <span className="text-[11px] min-[400px]:text-xs font-semibold text-[#f0f3fa] truncate">
-                {formatAssetPrice(hudCandleData.candle.close, stockMeta.decimals)}
-              </span>
-              <span
-                className={`text-[10px] min-[400px]:text-[11px] font-medium truncate ${
-                  hudCandleData.change >= 0 ? 'text-[#26a69a]' : 'text-[#ef5350]'
-                }`}
-              >
-                {hudCandleData.changePct >= 0 ? '+' : ''}
-                {hudCandleData.changePct.toFixed(2)}%
-              </span>
-            </div>
-          )}
 
           {/* Zaman Dilimi Seçici (Masaüstü) */}
           <div
@@ -5670,8 +5669,39 @@ export default function App() {
           </div>
         </div>
 
-        {/* Sağ Grup: Veri Durumu · Yenile · Kısayollar · Çoklu Düzen · İzleme Listesi */}
-        <div className="flex items-center gap-1 shrink-0">
+        {/* Sağ Grup: Mobil Canlı Fiyat · Veri Durumu · Yenile · Kısayollar · Çoklu Düzen · İzleme Listesi */}
+        <div className="flex items-center gap-2 md:gap-1 shrink-0">
+          {/* Mobil Sağa Hizalı Canlı Fiyat & Yüzde Değişim Bloğu */}
+          {hudCandleData && (
+            <div className="md:hidden flex flex-col items-end font-mono tabular-nums leading-none shrink-0">
+              <span className="text-[13px] font-bold text-[#f0f3fa] tracking-tight">
+                {formatAssetPrice(hudCandleData.candle.close, stockMeta.decimals)}
+              </span>
+              <div className="flex items-center gap-1 mt-0.5">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    dataSource === DataSourceMode.LIVE ? 'bg-[#26a69a]' : 'bg-[#f59e0b]'
+                  }`}
+                  title={
+                    dataSource === DataSourceMode.LIVE
+                      ? 'Canlı piyasa verisi'
+                      : 'Simülasyon verisi'
+                  }
+                />
+                <span
+                  className={`text-[10px] font-semibold ${
+                    hudCandleData.change >= 0 ? 'text-[#26a69a]' : 'text-[#ef5350]'
+                  }`}
+                >
+                  {hudCandleData.changePct >= 0 ? '+' : ''}
+                  {hudCandleData.changePct.toFixed(2)}%
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div className="h-5 w-px bg-[#2a2e39]/75 shrink-0 md:hidden" />
+
           <div
             className="hidden sm:flex items-center gap-1 text-xs whitespace-nowrap px-1"
             title={
@@ -5698,11 +5728,11 @@ export default function App() {
             type="button"
             onClick={() => setRefreshToken((n) => n + 1)}
             disabled={isLoadingData}
-            className="flex items-center justify-center w-9 h-9 md:w-7 md:h-7 rounded-lg md:rounded text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors disabled:opacity-50 cursor-pointer"
+            className="flex items-center justify-center w-8 h-8 md:w-7 md:h-7 rounded-lg md:rounded bg-[#131722]/65 md:bg-transparent border border-[#2a2e39]/70 md:border-transparent text-[#b2b5be] md:text-[#d1d4dc] active:bg-[#2a2e39] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors disabled:opacity-50 cursor-pointer"
             title="Canlı piyasa verisini yeniden dene"
             aria-label="Veriyi yenile"
           >
-            <RefreshCw className={`w-4 h-4 md:w-3.5 md:h-3.5 ${isLoadingData ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingData ? 'animate-spin' : ''}`} />
           </button>
 
           <button
@@ -6061,8 +6091,8 @@ export default function App() {
 
             {/* SOL ÜST OHLCV VE İNDİKATÖR BİLGİ BANDI (Bir alt panel tam ekran değilse göster) */}
             {hudCandleData && layout.mainPane.height > 4 && (
-              <div className="absolute top-1.5 sm:top-2 left-2 sm:left-3 right-16 sm:right-24 pointer-events-none select-none flex flex-col gap-0.5 z-10">
-                <div className="flex flex-wrap items-center gap-x-2 sm:gap-x-3 gap-y-0.5 text-[11px] sm:text-xs">
+              <div className="absolute top-1.5 sm:top-2 left-2 sm:left-3 right-14 sm:right-20 pointer-events-none select-none flex flex-col gap-0.5 z-10">
+                <div className="flex flex-wrap items-center gap-x-2 sm:gap-x-3 gap-y-0.5 text-[10px] sm:text-xs">
                   {/* Mobilde sembol ve zaman dilimi üst çubukta olduğu için tekrar etmeyerek grafiğe alan aç */}
                   <div className={`${replayPhase !== 'off' ? 'flex' : 'hidden md:flex'} items-center gap-1.5`}>
                     {visiblePaneCount > 1 && (
@@ -6093,7 +6123,7 @@ export default function App() {
                     )}
                   </div>
 
-                  <div className="flex items-center flex-wrap gap-x-2 sm:gap-x-2.5 gap-y-0.5 font-mono tabular-nums text-[11px] sm:text-[12px]">
+                  <div className="flex items-center flex-wrap gap-x-2 sm:gap-x-2.5 gap-y-0.5 font-mono tabular-nums text-[10px] sm:text-[12px] bg-[#131722]/70 md:bg-transparent px-1.5 md:px-0 py-0.5 md:py-0 rounded">
                     <span>
                       <span className="text-[#787b86] mr-0.5 sm:mr-1">A</span>
                       <span className={hudCandleData.isUp ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
