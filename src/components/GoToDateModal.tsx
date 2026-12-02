@@ -247,6 +247,7 @@ export const GoToDateModal: React.FC<GoToDateModalProps> = ({
       <form
         onSubmit={handleSubmit}
         onMouseDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.preventDefault();
@@ -332,7 +333,7 @@ export const GoToDateModal: React.FC<GoToDateModalProps> = ({
                         }
                         setErrorMsg(null);
                       }}
-                      className="w-full h-9 px-2.5 rounded bg-[#131722] border border-[#2a2e39] focus:border-[#2962ff] outline-none font-mono text-xs text-[#f0f3fa] [color-scheme:dark]"
+                      className="w-full h-10 sm:h-9 px-2.5 rounded bg-[#131722] border border-[#2a2e39] focus:border-[#2962ff] outline-none font-mono text-base sm:text-xs text-[#f0f3fa] [color-scheme:dark]"
                     />
                   </div>
                 </div>
@@ -350,7 +351,7 @@ export const GoToDateModal: React.FC<GoToDateModalProps> = ({
                         setTimeValue(e.target.value);
                         setErrorMsg(null);
                       }}
-                      className="w-full h-9 px-2.5 rounded bg-[#131722] border border-[#2a2e39] focus:border-[#2962ff] outline-none font-mono text-xs text-[#f0f3fa] [color-scheme:dark]"
+                      className="w-full h-10 sm:h-9 px-2.5 rounded bg-[#131722] border border-[#2a2e39] focus:border-[#2962ff] outline-none font-mono text-base sm:text-xs text-[#f0f3fa] [color-scheme:dark]"
                     />
                   </div>
                 )}
@@ -461,7 +462,7 @@ export const GoToDateModal: React.FC<GoToDateModalProps> = ({
                     setRangeStart(e.target.value);
                     setErrorMsg(null);
                   }}
-                  className="w-full h-9 px-2.5 rounded bg-[#131722] border border-[#2a2e39] focus:border-[#2962ff] outline-none font-mono text-xs text-[#f0f3fa] [color-scheme:dark]"
+                  className="w-full h-10 sm:h-9 px-2.5 rounded bg-[#131722] border border-[#2a2e39] focus:border-[#2962ff] outline-none font-mono text-base sm:text-xs text-[#f0f3fa] [color-scheme:dark]"
                 />
               </div>
               <div>
@@ -473,7 +474,7 @@ export const GoToDateModal: React.FC<GoToDateModalProps> = ({
                     setRangeEnd(e.target.value);
                     setErrorMsg(null);
                   }}
-                  className="w-full h-9 px-2.5 rounded bg-[#131722] border border-[#2a2e39] focus:border-[#2962ff] outline-none font-mono text-xs text-[#f0f3fa] [color-scheme:dark]"
+                  className="w-full h-10 sm:h-9 px-2.5 rounded bg-[#131722] border border-[#2a2e39] focus:border-[#2962ff] outline-none font-mono text-base sm:text-xs text-[#f0f3fa] [color-scheme:dark]"
                 />
               </div>
               <div className="text-[11px] text-[#787b86]">
@@ -494,13 +495,13 @@ export const GoToDateModal: React.FC<GoToDateModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="h-8 px-4 rounded border border-[#2a2e39] text-xs font-medium text-[#d1d4dc] hover:bg-[#2a2e39] transition-colors cursor-pointer"
+            className="h-10 sm:h-8 px-4 rounded border border-[#2a2e39] text-xs font-medium text-[#d1d4dc] hover:bg-[#2a2e39] transition-colors cursor-pointer"
           >
             İptal
           </button>
           <button
             type="submit"
-            className="h-8 px-5 rounded bg-[#2962ff] hover:bg-[#1e53e5] text-white text-xs font-medium transition-colors cursor-pointer"
+            className="h-10 sm:h-8 px-5 rounded bg-[#2962ff] hover:bg-[#1e53e5] text-white text-xs font-medium transition-colors cursor-pointer"
           >
             Git
           </button>

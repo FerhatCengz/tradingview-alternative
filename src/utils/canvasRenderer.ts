@@ -1697,6 +1697,11 @@ function drawSingleObject(
       ctx.font = FONT_MONO_10;
       ctx.textBaseline = 'middle';
 
+      const isNarrowPane = pane.width < 480;
+      const pillPadX = 4;
+
+      // Mimar Notu: Etiket kutucukları dar mobil ekranlarda fiyat ekseninin arkasına
+      // kesilmesin diye yatay ve dikey olarak aktif grafik panelinin sınırlarına kilitlenir.
       const drawPill = (
         label: string,
         bg: string,
@@ -1704,10 +1709,16 @@ function drawSingleObject(
         textColor: string,
         py: number
       ) => {
-        const w = ctx.measureText(label).width + 14;
+        const rawW = ctx.measureText(label).width + 14;
+        const maxAllowedW = Math.max(48, pane.width - pillPadX * 2);
+        const w = Math.min(rawW, maxAllowedW);
         const h = 18;
-        const px = Math.round(centerX - w / 2);
-        const topY = Math.round(py - h / 2);
+        const minPx = pane.x + pillPadX;
+        const maxPx = Math.max(minPx, pane.x + pane.width - w - pillPadX);
+        const px = Math.max(minPx, Math.min(maxPx, Math.round(centerX - w / 2)));
+        const minPy = pane.y + pillPadX;
+        const maxPy = Math.max(minPy, pane.y + pane.height - h - pillPadX);
+        const topY = Math.max(minPy, Math.min(maxPy, Math.round(py - h / 2)));
         ctx.fillStyle = bg;
         ctx.fillRect(px, topY, w, h);
         ctx.strokeStyle = border;
@@ -1715,30 +1726,40 @@ function drawSingleObject(
         ctx.strokeRect(snapPx(px), snapPx(topY), w, h);
         ctx.fillStyle = textColor;
         ctx.textAlign = 'center';
-        ctx.fillText(label, px + w / 2, topY + h / 2);
+        ctx.fillText(label, px + w / 2, topY + h / 2, w - 8);
       };
 
-      // Hedef (TP) Bandı — TradingView tarzı kutunun dış üst/alt kenarına yapışık
+      // Hedef (TP) ve Zarar Durdur (SL) bantları — dar ekranlarda kompakt metin
       if (showStats || isSelected) {
-        const tpLabel = showStats
-          ? `Hedef: ${currencySymbol}${formatTryPrice(drawing.targetPrice, priceDecimals)} (+%${rewardPct.toFixed(2)}) · +${currencySymbol}${fmtMoney(rewardMoney)}`
-          : `TP ${currencySymbol}${formatTryPrice(drawing.targetPrice, priceDecimals)} (+%${rewardPct.toFixed(2)})`;
+        const tpLabel = isNarrowPane
+          ? `TP ${currencySymbol}${formatTryPrice(drawing.targetPrice, priceDecimals)} (+%${rewardPct.toFixed(1)})`
+          : showStats
+            ? `Hedef: ${currencySymbol}${formatTryPrice(drawing.targetPrice, priceDecimals)} (+%${rewardPct.toFixed(2)}) · +${currencySymbol}${fmtMoney(rewardMoney)}`
+            : `TP ${currencySymbol}${formatTryPrice(drawing.targetPrice, priceDecimals)} (+%${rewardPct.toFixed(2)})`;
         const tpPillY = isLong ? targetY - 12 : targetY + 12;
         drawPill(tpLabel, 'rgba(20, 74, 68, 0.94)', TV_COLORS.BULL, '#d1fae5', tpPillY);
 
-        const slLabel = showStats
-          ? `Stop: ${currencySymbol}${formatTryPrice(drawing.stopPrice, priceDecimals)} (-%${riskPct.toFixed(2)}) · -${currencySymbol}${fmtMoney(riskMoney)}`
-          : `SL ${currencySymbol}${formatTryPrice(drawing.stopPrice, priceDecimals)} (-%${riskPct.toFixed(2)})`;
+        const slLabel = isNarrowPane
+          ? `SL ${currencySymbol}${formatTryPrice(drawing.stopPrice, priceDecimals)} (-%${riskPct.toFixed(1)})`
+          : showStats
+            ? `Stop: ${currencySymbol}${formatTryPrice(drawing.stopPrice, priceDecimals)} (-%${riskPct.toFixed(2)}) · -${currencySymbol}${fmtMoney(riskMoney)}`
+            : `SL ${currencySymbol}${formatTryPrice(drawing.stopPrice, priceDecimals)} (-%${riskPct.toFixed(2)})`;
         const slPillY = isLong ? stopY + 12 : stopY - 12;
         drawPill(slLabel, 'rgba(92, 31, 34, 0.94)', TV_COLORS.BEAR, '#fee2e2', slPillY);
       }
 
       // Orta Giriş & Risk/Ödül Oranı (R:R) Rozeti
       const rrColor = rrRatio >= 2 ? '#26a69a' : rrRatio >= 1 ? '#f5b800' : '#ef5350';
-      const centerBadgeText = showStats
-        ? `${isLong ? 'LONG' : 'SHORT'} · R:R 1:${rrRatio.toFixed(2)} · Adet: ${fmtQty(qty)} · Giriş ${currencySymbol}${formatTryPrice(drawing.entryPrice, priceDecimals)}`
-        : `${isLong ? 'LONG' : 'SHORT'} · R:R 1:${rrRatio.toFixed(2)}`;
-      drawPill(centerBadgeText, 'rgba(24, 28, 39, 0.95)', rrColor, TV_COLORS.TEXT_BRIGHT, entryY);
+      const centerBadgeText = isNarrowPane
+        ? `${isLong ? 'LONG' : 'SHORT'} · 1:${rrRatio.toFixed(2)}${showStats ? ` · ${fmtQty(qty)} ad` : ''}`
+        : showStats
+          ? `${isLong ? 'LONG' : 'SHORT'} · R:R 1:${rrRatio.toFixed(2)} · Adet: ${fmtQty(qty)} · Giriş ${currencySymbol}${formatTryPrice(drawing.entryPrice, priceDecimals)}`
+          : `${isLong ? 'LONG' : 'SHORT'} · R:R 1:${rrRatio.toFixed(2)}`;
+      // Seçili pozisyonda mavi tutamaç noktalarının R:R yazısının üstüne binmesini önle
+      const badgeW = ctx.measureText(centerBadgeText).width + 14;
+      const shouldOffsetForHandles = isSelected && badgeW > boxW - 18 && profitH > 30;
+      const centerPillY = shouldOffsetForHandles ? (isLong ? entryY - 13 : entryY + 13) : entryY;
+      drawPill(centerBadgeText, 'rgba(24, 28, 39, 0.95)', rrColor, TV_COLORS.TEXT_BRIGHT, centerPillY);
       break;
     }
 
@@ -1789,10 +1810,12 @@ function drawSingleObject(
       minPrice,
       maxPrice
     );
+    const handleRadius =
+      pane.width < 520 ? CHART_LIMITS.HANDLE_RADIUS_PX + 1.5 : CHART_LIMITS.HANDLE_RADIUS_PX;
     ctx.setLineDash([]);
     for (const handle of handles) {
       ctx.beginPath();
-      ctx.arc(handle.x, handle.y, CHART_LIMITS.HANDLE_RADIUS_PX, 0, Math.PI * 2);
+      ctx.arc(handle.x, handle.y, handleRadius, 0, Math.PI * 2);
       ctx.fillStyle = TV_COLORS.HANDLE_FILL;
       ctx.fill();
       ctx.lineWidth = 2;

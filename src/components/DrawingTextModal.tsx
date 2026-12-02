@@ -386,6 +386,7 @@ export function DrawingTextModal({
       <div
         className="w-full sm:max-w-[430px] max-h-[90dvh] flex flex-col bg-[#1e222d] border-t sm:border border-[#2a2e39] rounded-t-2xl sm:rounded-lg shadow-2xl overflow-hidden pb-safe sm:pb-0 animate-sheet-up sm:animate-none"
         onMouseDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
       >
         {/* Başlık */}
         <div className="px-5 pt-4 pb-2.5 flex items-center justify-between">
@@ -499,7 +500,7 @@ export function DrawingTextModal({
                       inputMode="decimal"
                       value={posEntry}
                       onChange={(e) => setPosEntry(e.target.value)}
-                      className="h-8 px-2.5 rounded bg-[#131722] border border-[#434651] font-mono text-xs text-[#f0f3fa] outline-none focus:border-[#2962ff]"
+                      className="h-10 sm:h-8 px-2.5 rounded bg-[#131722] border border-[#434651] font-mono text-base sm:text-xs text-[#f0f3fa] outline-none focus:border-[#2962ff]"
                     />
                   </label>
                   <label className="flex flex-col gap-1">
@@ -509,7 +510,7 @@ export function DrawingTextModal({
                       inputMode="decimal"
                       value={posTarget}
                       onChange={(e) => setPosTarget(e.target.value)}
-                      className="h-8 px-2.5 rounded bg-[#131722] border border-[#26a69a]/50 font-mono text-xs text-[#f0f3fa] outline-none focus:border-[#26a69a]"
+                      className="h-10 sm:h-8 px-2.5 rounded bg-[#131722] border border-[#26a69a]/50 font-mono text-base sm:text-xs text-[#f0f3fa] outline-none focus:border-[#26a69a]"
                     />
                   </label>
                   <label className="flex flex-col gap-1">
@@ -519,7 +520,7 @@ export function DrawingTextModal({
                       inputMode="decimal"
                       value={posStop}
                       onChange={(e) => setPosStop(e.target.value)}
-                      className="h-8 px-2.5 rounded bg-[#131722] border border-[#ef5350]/50 font-mono text-xs text-[#f0f3fa] outline-none focus:border-[#ef5350]"
+                      className="h-10 sm:h-8 px-2.5 rounded bg-[#131722] border border-[#ef5350]/50 font-mono text-base sm:text-xs text-[#f0f3fa] outline-none focus:border-[#ef5350]"
                     />
                   </label>
                 </div>
@@ -535,7 +536,7 @@ export function DrawingTextModal({
                           key={ratio}
                           type="button"
                           onClick={() => applyPosRatioPreset(ratio)}
-                          className={`h-7 rounded font-mono text-[11px] font-semibold border transition-colors cursor-pointer ${
+                          className={`h-9 sm:h-7 rounded font-mono text-[11px] font-semibold border transition-colors cursor-pointer ${
                             isNear
                               ? 'bg-[#2962ff] border-[#2962ff] text-white'
                               : 'bg-[#131722] border-[#2a2e39] text-[#d1d4dc] hover:border-[#434651] hover:text-white'
@@ -549,7 +550,7 @@ export function DrawingTextModal({
                 </div>
 
                 {/* Hesap Büyüklüğü & Risk % */}
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <label className="flex flex-col gap-1">
                     <span className="text-[11px] text-[#b2b5be]">
                       Hesap Büyüklüğü ({currencySymbol})
@@ -559,7 +560,7 @@ export function DrawingTextModal({
                       inputMode="decimal"
                       value={posAccountSize}
                       onChange={(e) => setPosAccountSize(e.target.value)}
-                      className="h-8 px-2.5 rounded bg-[#131722] border border-[#434651] font-mono text-xs text-[#f0f3fa] outline-none focus:border-[#2962ff]"
+                      className="h-10 sm:h-8 px-2.5 rounded bg-[#131722] border border-[#434651] font-mono text-base sm:text-xs text-[#f0f3fa] outline-none focus:border-[#2962ff]"
                     />
                   </label>
                   <div className="flex flex-col gap-1">
@@ -570,7 +571,7 @@ export function DrawingTextModal({
                         inputMode="decimal"
                         value={posRiskPercent}
                         onChange={(e) => setPosRiskPercent(e.target.value)}
-                        className="w-16 h-8 px-2 rounded bg-[#131722] border border-[#434651] font-mono text-xs text-[#f0f3fa] outline-none focus:border-[#2962ff]"
+                        className="w-20 sm:w-16 h-10 sm:h-8 px-2 rounded bg-[#131722] border border-[#434651] font-mono text-base sm:text-xs text-[#f0f3fa] outline-none focus:border-[#2962ff]"
                       />
                       <div className="flex items-center gap-1 flex-1">
                         {RISK_PERCENT_PRESETS.map((pct) => (
@@ -578,7 +579,7 @@ export function DrawingTextModal({
                             key={pct}
                             type="button"
                             onClick={() => setPosRiskPercent(String(pct))}
-                            className={`flex-1 h-8 rounded font-mono text-[10px] border transition-colors cursor-pointer ${
+                            className={`flex-1 h-10 sm:h-8 rounded font-mono text-[10px] border transition-colors cursor-pointer ${
                               Math.abs(riskPctN - pct) < 0.01
                                 ? 'bg-[#2962ff]/25 border-[#2962ff] text-[#60a5fa]'
                                 : 'bg-[#131722] border-[#2a2e39] text-[#9598a1] hover:text-[#f0f3fa]'
@@ -898,7 +899,7 @@ export function DrawingTextModal({
                 }
               }}
               placeholder="Metin ekle"
-              className="w-full rounded-md bg-[#131722] border border-[#2962ff] px-3 py-2 text-sm text-[#f0f3fa] placeholder-[#787b86] outline-none resize-none leading-relaxed"
+              className="w-full rounded-md bg-[#131722] border border-[#2962ff] px-3 py-2 text-base sm:text-sm text-[#f0f3fa] placeholder-[#787b86] outline-none resize-none leading-relaxed"
               style={{
                 color,
                 fontWeight: bold ? 700 : 400,
@@ -915,7 +916,7 @@ export function DrawingTextModal({
                     value={vAlign}
                     onChange={(e) => setVAlign(e.target.value as TextVerticalAlign)}
                     aria-label="Dikey hizalama"
-                    className="h-8 px-2.5 rounded bg-[#131722] border border-[#434651] text-xs text-[#f0f3fa] outline-none focus:border-[#2962ff] cursor-pointer"
+                    className="h-9 sm:h-8 px-2.5 rounded bg-[#131722] border border-[#434651] text-base sm:text-xs text-[#f0f3fa] outline-none focus:border-[#2962ff] cursor-pointer"
                   >
                     <option value="top">Üst</option>
                     <option value="middle">Orta</option>
@@ -925,7 +926,7 @@ export function DrawingTextModal({
                     value={hAlign}
                     onChange={(e) => setHAlign(e.target.value as TextHorizontalAlign)}
                     aria-label="Yatay hizalama"
-                    className="h-8 px-2.5 rounded bg-[#131722] border border-[#434651] text-xs text-[#f0f3fa] outline-none focus:border-[#2962ff] cursor-pointer"
+                    className="h-9 sm:h-8 px-2.5 rounded bg-[#131722] border border-[#434651] text-base sm:text-xs text-[#f0f3fa] outline-none focus:border-[#2962ff] cursor-pointer"
                   >
                     <option value="left">Sol</option>
                     <option value="center">Orta</option>
@@ -963,14 +964,14 @@ export function DrawingTextModal({
             <button
               type="button"
               onClick={onClose}
-              className="h-8 px-3.5 rounded border border-[#434651] text-xs text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
+              className="h-10 sm:h-8 px-4 sm:px-3.5 rounded-lg sm:rounded border border-[#434651] text-xs text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
             >
               İptal
             </button>
             <button
               type="button"
               onClick={handleSubmit}
-              className="h-8 px-4 rounded bg-[#f0f3fa] hover:bg-white text-[#131722] text-xs font-semibold cursor-pointer"
+              className="h-10 sm:h-8 px-5 sm:px-4 rounded-lg sm:rounded bg-[#f0f3fa] hover:bg-white text-[#131722] text-xs font-semibold cursor-pointer"
             >
               Tamam
             </button>

@@ -309,9 +309,9 @@ export function IndicatorsModal({
 
           {/* Sağ Liste Alanı */}
           <div className="flex-1 flex flex-col min-w-0 min-h-0">
-            {/* Yerleşim Filtreleri + Sütun Başlığı */}
-            <div className="px-4 py-2.5 border-b border-[#2a2e39] flex items-center justify-between gap-3 shrink-0">
-              <div className="flex items-center gap-1.5">
+            {/* Yerleşim Filtreleri + Mobil Tümünü Kaldır */}
+            <div className="px-3 md:px-4 py-2 border-b border-[#2a2e39] flex items-center justify-between gap-2 shrink-0 overflow-x-auto no-scrollbar">
+              <div className="flex items-center gap-1 shrink-0">
                 {(
                   [
                     { id: 'all', label: 'Tümü' },
@@ -325,7 +325,7 @@ export function IndicatorsModal({
                       key={tab.id}
                       type="button"
                       onClick={() => setPlacementFilter(tab.id)}
-                      className={`px-2.5 py-1 rounded text-xs transition-colors cursor-pointer ${
+                      className={`px-2.5 py-1.5 md:py-1 rounded text-xs whitespace-nowrap transition-colors cursor-pointer ${
                         active
                           ? 'bg-[#f0f3fa] text-[#131722] font-semibold'
                           : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
@@ -336,9 +336,21 @@ export function IndicatorsModal({
                   );
                 })}
               </div>
-              <span className="text-[11px] text-[#787b86] font-mono">
-                {filteredItems.length} gösterge
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                {activeIndicators.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onClearAllIndicators}
+                    className="md:hidden px-2 py-1 rounded text-[11px] text-[#ef5350] bg-[#ef5350]/10 border border-[#ef5350]/25 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Temizle</span>
+                  </button>
+                )}
+                <span className="text-[11px] text-[#787b86] font-mono hidden sm:inline">
+                  {filteredItems.length} gösterge
+                </span>
+              </div>
             </div>
 
             {/* Gösterge Satırları */}
@@ -396,7 +408,7 @@ export function IndicatorsModal({
                             <span className="text-xs font-medium text-[#f0f3fa] truncate">
                               {def.name}
                             </span>
-                            <span className="font-mono text-[10px] text-[#787b86] shrink-0">
+                            <span className="hidden min-[400px]:inline font-mono text-[10px] text-[#787b86] shrink-0">
                               {def.paramsLabel}
                             </span>
                           </div>
@@ -418,14 +430,14 @@ export function IndicatorsModal({
                               type="button"
                               onClick={() => onOpenInPineEditor(def.id)}
                               title={`${def.name} kodunu Pine Editörde aç ve derle`}
-                              className={`h-7 px-2 rounded text-[11px] font-medium flex items-center gap-1 border transition-colors cursor-pointer ${
+                              className={`h-8 sm:h-7 px-2 rounded text-[11px] font-medium flex items-center gap-1 border transition-colors cursor-pointer ${
                                 def.id === IndicatorId.GOLD_CANDLE
                                   ? 'bg-[#f5b800]/15 text-[#ffd54f] hover:bg-[#f5b800]/25 border-[#f5b800]/30'
                                   : 'bg-[#e040fb]/15 text-[#f5b3ff] hover:bg-[#e040fb]/25 border-[#e040fb]/30'
                               }`}
                             >
                               <Code2 className="w-3.5 h-3.5" />
-                              <span>Pine</span>
+                              <span className="hidden min-[380px]:inline">Pine</span>
                             </button>
                           )}
 
@@ -438,7 +450,7 @@ export function IndicatorsModal({
                             type="button"
                             onClick={() => onToggleVisibility(def.id)}
                             title={activeEntry.visible ? 'Grafikte gizle' : 'Grafikte göster'}
-                            className="w-7 h-7 rounded flex items-center justify-center text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
+                            className="w-8 h-8 sm:w-7 sm:h-7 rounded flex items-center justify-center text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
                           >
                             {activeEntry.visible ? (
                               <Eye className="w-3.5 h-3.5" />
@@ -453,7 +465,7 @@ export function IndicatorsModal({
                             type="button"
                             onClick={() => onRemoveIndicator(def.id)}
                             title="Grafikten kaldır"
-                            className="h-7 px-2.5 rounded text-xs font-medium flex items-center gap-1 bg-[#ef5350]/15 text-[#ef5350] hover:bg-[#ef5350] hover:text-white transition-colors cursor-pointer"
+                            className="h-8 sm:h-7 px-2.5 rounded text-xs font-medium flex items-center gap-1 bg-[#ef5350]/15 text-[#ef5350] hover:bg-[#ef5350] hover:text-white transition-colors cursor-pointer"
                           >
                             <X className="w-3.5 h-3.5" />
                             <span>Çıkar</span>
@@ -463,7 +475,7 @@ export function IndicatorsModal({
                             type="button"
                             onClick={() => onToggleIndicator(def.id)}
                             title="Grafiğe ekle"
-                            className="h-7 px-2.5 rounded text-xs font-medium flex items-center gap-1 bg-[#2962ff]/15 text-[#2962ff] hover:bg-[#2962ff] hover:text-white transition-colors cursor-pointer"
+                            className="h-8 sm:h-7 px-2.5 rounded text-xs font-medium flex items-center gap-1 bg-[#2962ff]/15 text-[#2962ff] hover:bg-[#2962ff] hover:text-white transition-colors cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
                             <span>Ekle</span>

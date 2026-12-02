@@ -30,6 +30,7 @@ interface SymbolDetailsPanelProps {
   readonly onStartResize: (e: React.MouseEvent) => void;
   readonly onResetHeight: () => void;
   readonly onToggleCollapsed: () => void;
+  readonly isMobileSheet?: boolean;
 }
 
 const DETAILS_CLIENT_CACHE = new Map<
@@ -356,6 +357,7 @@ export const SymbolDetailsPanel: React.FC<SymbolDetailsPanelProps> = ({
   onStartResize,
   onResetHeight,
   onToggleCollapsed,
+  isMobileSheet = false,
 }) => {
   const [details, setDetails] = useState<SymbolDetailsData | null>(null);
   const [compactMode, setCompactMode] = useState<boolean>(false);
@@ -595,32 +597,42 @@ export const SymbolDetailsPanel: React.FC<SymbolDetailsPanelProps> = ({
 
   return (
     <div
-      style={collapsed ? undefined : { height: `${height}px` }}
+      style={
+        collapsed
+          ? undefined
+          : isMobileSheet
+            ? { maxHeight: '38%' }
+            : { height: `${height}px` }
+      }
       className="relative border-t-2 border-[#2a2e39] bg-[#131722] shrink-0 flex flex-col min-h-0"
     >
-      {/* Üst Sürüklenebilir Yatay Ayırıcı (TradingView Panel Splitter) */}
-      <div
-        role="separator"
-        aria-orientation="horizontal"
-        aria-label="Enstrüman detay yüksekliğini ayarla"
-        onMouseDown={onStartResize}
-        onDoubleClick={onResetHeight}
-        title="Detay paneli yüksekliğini sürükleyerek ayarla (Çift tık: sıfırla)"
-        className="group absolute -top-2 left-0 right-0 h-3.5 cursor-row-resize z-20 flex items-center"
-      >
+      {/* Üst Sürüklenebilir Yatay Ayırıcı (TradingView Panel Splitter — Sadece Masaüstü) */}
+      {!isMobileSheet && (
         <div
-          className={`w-full h-[2px] transition-colors ${
-            isResizing ? 'bg-[#2962ff]' : 'bg-transparent group-hover:bg-[#2962ff]/90'
-          }`}
-        />
-      </div>
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Enstrüman detay yüksekliğini ayarla"
+          onMouseDown={onStartResize}
+          onDoubleClick={onResetHeight}
+          title="Detay paneli yüksekliğini sürükleyerek ayarla (Çift tık: sıfırla)"
+          className="group absolute -top-2 left-0 right-0 h-3.5 cursor-row-resize z-20 flex items-center"
+        >
+          <div
+            className={`w-full h-[2px] transition-colors ${
+              isResizing ? 'bg-[#2962ff]' : 'bg-transparent group-hover:bg-[#2962ff]/90'
+            }`}
+          />
+        </div>
+      )}
 
       {collapsed ? (
         <button
           type="button"
           onClick={onToggleCollapsed}
           title="Enstrüman detay kartını genişlet"
-          className="h-9 px-3 flex items-center justify-between gap-2 hover:bg-[#1e222d] transition-colors cursor-pointer"
+          className={`px-3 flex items-center justify-between gap-2 hover:bg-[#1e222d] transition-colors cursor-pointer ${
+            isMobileSheet ? 'h-12' : 'h-9'
+          }`}
         >
           <div className="flex items-center gap-2 min-w-0">
             <SymbolLogo
@@ -677,35 +689,41 @@ export const SymbolDetailsPanel: React.FC<SymbolDetailsPanelProps> = ({
                   onClick={() => setCompactMode((prev) => !prev)}
                   title={compactMode ? 'Detaylı istatistikleri göster' : 'Kompakt görünüm'}
                   aria-label="Görünüm modu"
-                  className={`w-6 h-6 rounded flex items-center justify-center transition-colors cursor-pointer ${
+                  className={`rounded flex items-center justify-center transition-colors cursor-pointer ${
+                    isMobileSheet ? 'w-9 h-9' : 'w-6 h-6'
+                  } ${
                     compactMode
                       ? 'text-[#60a5fa] bg-[#2962ff]/15'
                       : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
                   }`}
                 >
-                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <LayoutGrid className={isMobileSheet ? 'w-4 h-4' : 'w-3.5 h-3.5'} />
                 </button>
                 <button
                   type="button"
                   onClick={() => setNotesOpen((prev) => !prev)}
                   title={`${meta.symbol} için hızlı not ekle / düzenle`}
                   aria-label="Sembol notu"
-                  className={`w-6 h-6 rounded flex items-center justify-center transition-colors cursor-pointer ${
+                  className={`rounded flex items-center justify-center transition-colors cursor-pointer ${
+                    isMobileSheet ? 'w-9 h-9' : 'w-6 h-6'
+                  } ${
                     notesOpen || noteText.trim().length > 0
                       ? 'text-[#60a5fa] bg-[#2962ff]/15'
                       : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
                   }`}
                 >
-                  <SquarePen className="w-3.5 h-3.5" />
+                  <SquarePen className={isMobileSheet ? 'w-4 h-4' : 'w-3.5 h-3.5'} />
                 </button>
                 <button
                   type="button"
                   onClick={onToggleCollapsed}
                   title="Detay panelini daralt"
                   aria-label="Detay panelini daralt"
-                  className="w-6 h-6 rounded flex items-center justify-center text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors cursor-pointer"
+                  className={`rounded flex items-center justify-center text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors cursor-pointer ${
+                    isMobileSheet ? 'w-9 h-9' : 'w-6 h-6'
+                  }`}
                 >
-                  <ChevronDown className="w-3.5 h-3.5" />
+                  <ChevronDown className={isMobileSheet ? 'w-4 h-4' : 'w-3.5 h-3.5'} />
                 </button>
               </div>
             </div>
@@ -817,7 +835,7 @@ export const SymbolDetailsPanel: React.FC<SymbolDetailsPanelProps> = ({
                 }}
                 rows={2}
                 placeholder="Destek/direnç, bilanço veya işlem planı notu..."
-                className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#2962ff] rounded px-2 py-1.5 text-[11px] text-[#f0f3fa] placeholder-[#787b86] outline-none resize-none"
+                className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#2962ff] rounded px-2 py-1.5 text-base md:text-[11px] text-[#f0f3fa] placeholder-[#787b86] outline-none resize-none"
               />
             </div>
           )}

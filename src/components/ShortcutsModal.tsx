@@ -18,20 +18,21 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
 
   return (
     <div
-      className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50"
+      className="fixed inset-0 bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4 z-50"
       onMouseDown={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Klavye Kısayolları"
     >
       <div
-        className="w-full max-w-2xl bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl overflow-hidden"
+        className="w-full sm:max-w-2xl max-h-[90dvh] flex flex-col bg-[#1e222d] border-t sm:border border-[#2a2e39] rounded-t-2xl sm:rounded-md shadow-2xl overflow-hidden pb-safe sm:pb-0 animate-sheet-up sm:animate-none"
         onMouseDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
       >
-        <div className="px-4 py-3 border-b border-[#2a2e39] flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Keyboard className="w-4 h-4 text-[#2962ff]" />
-            <h2 className="text-sm font-semibold text-[#f0f3fa]">
+        <div className="px-4 py-3 border-b border-[#2a2e39] flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Keyboard className="w-4 h-4 text-[#2962ff] shrink-0" />
+            <h2 className="text-sm font-semibold text-[#f0f3fa] truncate">
               Klavye Kısayolları (TradingView Standardı)
             </h2>
           </div>
@@ -39,13 +40,13 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
             type="button"
             onClick={onClose}
             aria-label="Kapat"
-            className="w-7 h-7 rounded flex items-center justify-center text-[#787b86] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
+            className="w-9 h-9 sm:w-7 sm:h-7 rounded-lg sm:rounded flex items-center justify-center text-[#787b86] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-5 max-h-[72vh] overflow-y-auto">
+        <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-5 flex-1 min-h-0 overflow-y-auto">
           {TRADINGVIEW_SHORTCUTS.map((group) => (
             <div key={group.title} className="space-y-2">
               <h3 className="text-xs font-semibold text-[#787b86] pb-1 border-b border-[#2a2e39]">

@@ -3811,7 +3811,8 @@ export default function App() {
             viewport,
             layout,
             minPrice,
-            maxPrice
+            maxPrice,
+            isMobileViewport ? 16 : undefined
           )
         : null;
 
@@ -3835,6 +3836,7 @@ export default function App() {
       displayCandles,
       drawingsVisible,
       getCanvasPoint,
+      isMobileViewport,
       layout,
       projectedDrawings,
       selectedDrawingId,
@@ -4042,7 +4044,8 @@ export default function App() {
             viewport,
             layout,
             minPrice,
-            maxPrice
+            maxPrice,
+            isMobileViewport ? 16 : undefined
           );
           if (hit) {
             const targetDrawing = projectedDrawings.find((d) => d.id === hit.drawingId);
@@ -4236,6 +4239,7 @@ export default function App() {
       finishDrawingPlacement,
       getCanvasPoint,
       handleCommitReplayCut,
+      isMobileViewport,
       layout,
       magnetEnabled,
       measureOverlay,
@@ -4766,7 +4770,8 @@ export default function App() {
           viewport,
           layout,
           minPrice,
-          maxPrice
+          maxPrice,
+          isMobileViewport ? 16 : undefined
         );
         if (hit) {
           const found = projectedDrawings.find((d) => d.id === hit.drawingId);
@@ -4782,6 +4787,7 @@ export default function App() {
       displayCandles,
       drawingsVisible,
       getCanvasPoint,
+      isMobileViewport,
       layout,
       projectedDrawings,
       selectedDrawingId,
@@ -5406,14 +5412,14 @@ export default function App() {
             )}
           </div>
 
-          {/* Mobil Canlı Fiyat & Değişim Özeti (Üst Çubukta Net Görünüm) */}
+          {/* Mobil Canlı Fiyat & Değişim Özeti (Üst Çubukta Net ve Taşmayan Görünüm) */}
           {hudCandleData && (
-            <div className="md:hidden flex items-baseline gap-1.5 pl-1 font-mono tabular-nums min-w-0 truncate">
-              <span className="text-xs font-semibold text-[#f0f3fa]">
+            <div className="md:hidden flex flex-col min-[400px]:flex-row min-[400px]:items-baseline gap-x-1.5 pl-1 font-mono tabular-nums min-w-0 overflow-hidden leading-tight">
+              <span className="text-[11px] min-[400px]:text-xs font-semibold text-[#f0f3fa] truncate">
                 {formatAssetPrice(hudCandleData.candle.close, stockMeta.decimals)}
               </span>
               <span
-                className={`text-[11px] font-medium ${
+                className={`text-[10px] min-[400px]:text-[11px] font-medium truncate ${
                   hudCandleData.change >= 0 ? 'text-[#26a69a]' : 'text-[#ef5350]'
                 }`}
               >
@@ -6072,7 +6078,8 @@ export default function App() {
             {hudCandleData && layout.mainPane.height > 4 && (
               <div className="absolute top-1.5 sm:top-2 left-2 sm:left-3 right-16 sm:right-24 pointer-events-none select-none flex flex-col gap-0.5 z-10">
                 <div className="flex flex-wrap items-center gap-x-2 sm:gap-x-3 gap-y-0.5 text-[11px] sm:text-xs">
-                  <div className="flex items-center gap-1.5">
+                  {/* Mobilde sembol ve zaman dilimi üst çubukta olduğu için tekrar etmeyerek grafiğe alan aç */}
+                  <div className={`${replayPhase !== 'off' ? 'flex' : 'hidden md:flex'} items-center gap-1.5`}>
                     {visiblePaneCount > 1 && (
                       <span
                         className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-sm bg-[#2962ff] text-white font-mono text-[10px] font-bold leading-none"
@@ -6101,33 +6108,33 @@ export default function App() {
                     )}
                   </div>
 
-                  <div className="flex items-center flex-wrap gap-x-2.5 gap-y-0.5 font-mono tabular-nums text-[12px]">
+                  <div className="flex items-center flex-wrap gap-x-2 sm:gap-x-2.5 gap-y-0.5 font-mono tabular-nums text-[11px] sm:text-[12px]">
                     <span>
-                      <span className="text-[#787b86] mr-1">A</span>
+                      <span className="text-[#787b86] mr-0.5 sm:mr-1">A</span>
                       <span className={hudCandleData.isUp ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
                         {formatAssetPrice(hudCandleData.candle.open, stockMeta.decimals)}
                       </span>
                     </span>
                     <span>
-                      <span className="text-[#787b86] mr-1">Y</span>
+                      <span className="text-[#787b86] mr-0.5 sm:mr-1">Y</span>
                       <span className={hudCandleData.isUp ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
                         {formatAssetPrice(hudCandleData.candle.high, stockMeta.decimals)}
                       </span>
                     </span>
                     <span>
-                      <span className="text-[#787b86] mr-1">D</span>
+                      <span className="text-[#787b86] mr-0.5 sm:mr-1">D</span>
                       <span className={hudCandleData.isUp ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
                         {formatAssetPrice(hudCandleData.candle.low, stockMeta.decimals)}
                       </span>
                     </span>
                     <span>
-                      <span className="text-[#787b86] mr-1">K</span>
+                      <span className="text-[#787b86] mr-0.5 sm:mr-1">K</span>
                       <span className={hudCandleData.isUp ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
                         {formatAssetPrice(hudCandleData.candle.close, stockMeta.decimals)}
                       </span>
                     </span>
                     <span
-                      className={`font-medium ${
+                      className={`hidden sm:inline font-medium ${
                         hudCandleData.change >= 0 ? 'text-[#26a69a]' : 'text-[#ef5350]'
                       }`}
                     >
@@ -6136,7 +6143,7 @@ export default function App() {
                       {hudCandleData.changePct >= 0 ? '+' : ''}
                       {hudCandleData.changePct.toFixed(2)}%)
                     </span>
-                    <span className="text-[#787b86]">
+                    <span className="text-[#787b86] hidden sm:inline">
                       Hacim{' '}
                       <span className="text-[#d1d4dc]">
                         {hudCandleData.candle.volume > 0
@@ -6186,7 +6193,8 @@ export default function App() {
                       <div
                         key={pine.scriptId}
                         onMouseDown={(e) => e.stopPropagation()}
-                        className="pointer-events-auto group inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-[#131722]/75 hover:bg-[#1e222d]/95 border border-transparent hover:border-[#2a2e39] text-[11px] transition-colors"
+                        onTouchStart={(e) => e.stopPropagation()}
+                        className="pointer-events-auto group inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-[#131722]/75 hover:bg-[#1e222d]/95 border border-transparent hover:border-[#2a2e39] text-[11px] transition-colors max-w-full overflow-hidden"
                       >
                         <span className="px-1 py-0.2 rounded bg-[#2962ff]/20 text-[#60a5fa] font-mono text-[9px] font-semibold">
                           Pine
@@ -6255,6 +6263,7 @@ export default function App() {
             {hasAnySubPanes && layout.mainPane.height > 4 && (
               <div
                 onMouseDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
                 style={{
                   top: '6px',
                   right: `${layout.priceAxisWidth + (visiblePaneCount > 1 ? 34 : 8)}px`,
@@ -6344,6 +6353,7 @@ export default function App() {
                   {/* TradingView Sağ Üst Alt Panel Kontrolleri (Yukarı/Aşağı · Daralt · Büyüt · Kapat) */}
                   <div
                     onMouseDown={(e) => e.stopPropagation()}
+                    onTouchStart={(e) => e.stopPropagation()}
                     style={{
                       top: `${entry.rect.y + 3}px`,
                       right: `${layout.priceAxisWidth + 8}px`,
@@ -6458,238 +6468,256 @@ export default function App() {
             })}
 
             {/* SEÇİLİ ÇİZİM YÜZER (FLOATING) ÖZELLEŞTİRME ARAÇ ÇUBUĞU */}
-            {selectedDrawing && (
+            {/* Mimar Notu: Metin düzenleyici açıkken çakışmayı önlemek için gizlenir; mobilde
+                ekran dışına taşmayı engellemek için alt kenara sabitlenir ve sil/ayarlar sağda kilitli kalır. */}
+            {selectedDrawing && !quickTextEditor && !textEditor && (
               <div
                 onMouseDown={(e) => e.stopPropagation()}
-                className="absolute top-12 left-1/2 -translate-x-1/2 bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl px-2.5 py-1.5 flex items-center gap-2 z-20"
+                onTouchStart={(e) => e.stopPropagation()}
+                className="absolute bottom-2 left-2 right-2 md:bottom-auto md:top-12 md:left-1/2 md:right-auto md:-translate-x-1/2 md:max-w-[calc(100%-24px)] bg-[#1e222d]/95 backdrop-blur-sm border border-[#2a2e39] rounded-xl md:rounded-md shadow-2xl px-2 py-1.5 flex items-center gap-1.5 md:gap-2 z-20"
                 role="toolbar"
                 aria-label="Çizim özelleştirme"
               >
-                <div className="flex items-center gap-1">
-                  {DRAWING_COLORS.map((colorHex) => {
-                    const isCurrent = selectedDrawing.color === colorHex;
-                    return (
+                {/* Yatay Kaydırılabilir Stil, R:R ve Metin Araçları Şeridi */}
+                <div className="flex-1 min-w-0 flex items-center gap-1.5 md:gap-2 overflow-x-auto no-scrollbar pr-1">
+                  <div className="flex items-center gap-1.5 md:gap-1 shrink-0">
+                    {DRAWING_COLORS.map((colorHex) => {
+                      const isCurrent = selectedDrawing.color === colorHex;
+                      return (
+                        <button
+                          key={colorHex}
+                          type="button"
+                          onClick={() => updateSelectedDrawing({ color: colorHex })}
+                          aria-label={`Renk ${colorHex}`}
+                          className={`w-5 h-5 md:w-4 md:h-4 rounded-sm transition-transform cursor-pointer shrink-0 ${
+                            isCurrent ? 'ring-2 ring-white scale-110' : 'hover:scale-110'
+                          }`}
+                          style={{ backgroundColor: colorHex }}
+                        />
+                      );
+                    })}
+                  </div>
+
+                  <div className="h-4 w-px bg-[#2a2e39] shrink-0" />
+
+                  {/* Hızlı Metin (T) */}
+                  <button
+                    type="button"
+                    onClick={() => openQuickTextForDrawing(selectedDrawing)}
+                    title="Hızlı metin ekle / düzenle (Enter veya doğrudan yazın)"
+                    aria-label="Hızlı metin ekle"
+                    className={`w-8 h-8 md:w-6 md:h-6 rounded-lg md:rounded flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                      selectedDrawing.type === DrawingToolType.TEXT || selectedDrawing.label?.text
+                        ? 'bg-[#2962ff]/20 text-[#f0f3fa] border-b-2 border-[#2962ff]'
+                        : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                    }`}
+                  >
+                    <Type className="w-4 h-4 md:w-3.5 md:h-3.5" />
+                  </button>
+
+                  {selectedDrawing.type === DrawingToolType.FIBONACCI && (
+                    <>
+                      <div className="h-4 w-px bg-[#2a2e39] shrink-0" />
                       <button
-                        key={colorHex}
                         type="button"
-                        onClick={() => updateSelectedDrawing({ color: colorHex })}
-                        aria-label={`Renk ${colorHex}`}
-                        className={`w-4 h-4 rounded-sm transition-transform cursor-pointer ${
-                          isCurrent ? 'ring-2 ring-white scale-110' : 'hover:scale-110'
+                        onClick={() => {
+                          const nextVal = !selectedDrawing.extendRight;
+                          handleUpdateFibonacciStyle(
+                            selectedDrawing.id,
+                            { extendRight: nextVal },
+                            true
+                          );
+                          showShortcutToast(
+                            nextVal
+                              ? 'Fibonacci çizgileri sağa uzatıldı'
+                              : 'Fibonacci sağa uzatma kapatıldı'
+                          );
+                        }}
+                        title="Fibonacci çizgilerini sağa doğru uzat (yeni çizimler için de hatırlanır)"
+                        aria-label="Çizgileri sağa uzat"
+                        aria-pressed={Boolean(selectedDrawing.extendRight)}
+                        className={`h-8 md:h-6 px-2.5 md:px-2 rounded-lg md:rounded text-[11px] flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer shrink-0 ${
+                          selectedDrawing.extendRight
+                            ? 'bg-[#2962ff] text-white'
+                            : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
                         }`}
-                        style={{ backgroundColor: colorHex }}
-                      />
-                    );
-                  })}
+                      >
+                        <ArrowRightToLine className="w-3.5 h-3.5" />
+                        <span>Sağa Uzat</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextVal = !selectedDrawing.extendLeft;
+                          handleUpdateFibonacciStyle(
+                            selectedDrawing.id,
+                            { extendLeft: nextVal },
+                            true
+                          );
+                          showShortcutToast(
+                            nextVal
+                              ? 'Fibonacci çizgileri sola uzatıldı'
+                              : 'Fibonacci sola uzatma kapatıldı'
+                          );
+                        }}
+                        title="Fibonacci çizgilerini sola doğru uzat"
+                        aria-label="Çizgileri sola uzat"
+                        aria-pressed={Boolean(selectedDrawing.extendLeft)}
+                        className={`w-8 h-8 md:w-6 md:h-6 rounded-lg md:rounded flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                          selectedDrawing.extendLeft
+                            ? 'bg-[#2962ff] text-white'
+                            : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                        }`}
+                      >
+                        <ArrowLeftToLine className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+
+                  {(selectedDrawing.type === DrawingToolType.LONG_POSITION ||
+                    selectedDrawing.type === DrawingToolType.SHORT_POSITION) && (
+                    <>
+                      <div className="h-4 w-px bg-[#2a2e39] shrink-0" />
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {RR_RATIO_PRESETS.filter((r) => r !== 1.5).map((ratio) => {
+                          const risk = Math.abs(
+                            selectedDrawing.entryPrice - selectedDrawing.stopPrice
+                          );
+                          const reward = Math.abs(
+                            selectedDrawing.targetPrice - selectedDrawing.entryPrice
+                          );
+                          const currentRR = risk > 0.0001 ? reward / risk : 0;
+                          const isActiveRatio = Math.abs(currentRR - ratio) < 0.04;
+                          return (
+                            <button
+                              key={ratio}
+                              type="button"
+                              onClick={() => handleApplyPositionRatio(selectedDrawing.id, ratio)}
+                              title={`Hedefi 1:${ratio} Risk/Ödül oranına ayarla`}
+                              className={`h-8 md:h-6 px-2 md:px-1.5 rounded-lg md:rounded text-[11px] font-mono transition-colors whitespace-nowrap cursor-pointer ${
+                                isActiveRatio
+                                  ? 'bg-[#2962ff] text-white font-semibold'
+                                  : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
+                              }`}
+                            >
+                              1:{ratio}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleFlipPositionDirection(selectedDrawing.id)}
+                        title="Pozisyon yönünü ters çevir (Long ↔ Short)"
+                        aria-label="Long ve Short yönünü ters çevir"
+                        className="h-8 md:h-6 px-2 md:px-1.5 rounded-lg md:rounded text-[11px] flex items-center gap-1 text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors whitespace-nowrap cursor-pointer shrink-0"
+                      >
+                        <ArrowUpDown className="w-3.5 h-3.5 md:w-3 md:h-3" />
+                        <span>
+                          {selectedDrawing.type === DrawingToolType.LONG_POSITION
+                            ? 'Short Yap'
+                            : 'Long Yap'}
+                        </span>
+                      </button>
+                    </>
+                  )}
+
+                  <div className="h-4 w-px bg-[#2a2e39] shrink-0" />
+
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {STROKE_WIDTHS.map((w) => (
+                      <button
+                        key={w}
+                        type="button"
+                        onClick={() => updateSelectedDrawing({ lineWidth: w })}
+                        title={`Kalınlık ${w}px`}
+                        className={`w-7 h-8 md:w-6 md:h-6 rounded-lg md:rounded text-[11px] font-mono flex items-center justify-center transition-colors cursor-pointer ${
+                          selectedDrawing.lineWidth === w
+                            ? 'bg-[#2962ff] text-white'
+                            : 'text-[#b2b5be] hover:bg-[#2a2e39]'
+                        }`}
+                      >
+                        {w}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="h-4 w-px bg-[#2a2e39] shrink-0" />
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSelectedDrawing({
+                        lineStyle:
+                          selectedDrawing.lineStyle === LineStyle.SOLID
+                            ? LineStyle.DASHED
+                            : LineStyle.SOLID,
+                      })
+                    }
+                    title="Çizgi stili (Düz / Kesikli)"
+                    className="h-8 md:h-6 px-2 rounded-lg md:rounded text-[11px] text-[#d1d4dc] hover:bg-[#2a2e39] transition-colors whitespace-nowrap cursor-pointer shrink-0"
+                  >
+                    {selectedDrawing.lineStyle === LineStyle.SOLID ? 'Düz' : 'Kesikli'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => cloneDrawingById(selectedDrawing.id)}
+                    title="Çizimi klonla (veya Ctrl+Sürükle)"
+                    aria-label="Çizimi klonla"
+                    className="w-8 h-8 md:w-6 md:h-6 rounded-lg md:rounded flex items-center justify-center text-[#d1d4dc] hover:bg-[#2a2e39] cursor-pointer shrink-0"
+                  >
+                    <Copy className="w-4 h-4 md:w-3.5 md:h-3.5" />
+                  </button>
                 </div>
 
-                <div className="h-4 w-px bg-[#2a2e39]" />
-
-                {/* Hızlı Metin (T) ve Detaylı Metin & Hizalama Ayarları (TradingView standardı) */}
-                <button
-                  type="button"
-                  onClick={() => openQuickTextForDrawing(selectedDrawing)}
-                  title="Hızlı metin ekle / düzenle (Enter veya doğrudan yazın)"
-                  aria-label="Hızlı metin ekle"
-                  className={`w-6 h-6 rounded flex items-center justify-center transition-colors cursor-pointer ${
-                    selectedDrawing.type === DrawingToolType.TEXT || selectedDrawing.label?.text
-                      ? 'bg-[#2962ff]/20 text-[#f0f3fa] border-b-2 border-[#2962ff]'
-                      : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
-                  }`}
-                >
-                  <Type className="w-3.5 h-3.5" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQuickTextEditor(null);
-                    setTextModalDrawingId(selectedDrawing.id);
-                  }}
-                  title={
-                    selectedDrawing.type === DrawingToolType.FIBONACCI
-                      ? 'Fibonacci uzatma, seviye ve metin ayarları (Çift tık)'
-                      : selectedDrawing.type === DrawingToolType.LONG_POSITION ||
-                          selectedDrawing.type === DrawingToolType.SHORT_POSITION
-                        ? 'R:R, Giriş/TP/SL ve Pozisyon Büyüklüğü hesaplayıcısı (Çift tık)'
-                        : 'Metin ayarları, hizalama, boyut ve kalın/italik (Çift tık)'
-                  }
-                  aria-label={
-                    selectedDrawing.type === DrawingToolType.FIBONACCI
-                      ? 'Fibonacci ayarları'
-                      : selectedDrawing.type === DrawingToolType.LONG_POSITION ||
-                          selectedDrawing.type === DrawingToolType.SHORT_POSITION
-                        ? 'R:R ve Pozisyon ayarları'
-                        : 'Metin ayarları'
-                  }
-                  className="w-6 h-6 rounded flex items-center justify-center text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors cursor-pointer"
-                >
-                  <Settings2 className="w-3.5 h-3.5" />
-                </button>
-
-                {selectedDrawing.type === DrawingToolType.FIBONACCI && (
-                  <>
-                    <div className="h-4 w-px bg-[#2a2e39]" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextVal = !selectedDrawing.extendRight;
-                        handleUpdateFibonacciStyle(
-                          selectedDrawing.id,
-                          { extendRight: nextVal },
-                          true
-                        );
-                        showShortcutToast(
-                          nextVal
-                            ? 'Fibonacci çizgileri sağa uzatıldı'
-                            : 'Fibonacci sağa uzatma kapatıldı'
-                        );
-                      }}
-                      title="Fibonacci çizgilerini sağa doğru uzat (yeni çizimler için de hatırlanır)"
-                      aria-label="Çizgileri sağa uzat"
-                      aria-pressed={Boolean(selectedDrawing.extendRight)}
-                      className={`h-6 px-2 rounded text-[11px] flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
-                        selectedDrawing.extendRight
-                          ? 'bg-[#2962ff] text-white'
-                          : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
-                      }`}
-                    >
-                      <ArrowRightToLine className="w-3.5 h-3.5" />
-                      <span>Sağa Uzat</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextVal = !selectedDrawing.extendLeft;
-                        handleUpdateFibonacciStyle(
-                          selectedDrawing.id,
-                          { extendLeft: nextVal },
-                          true
-                        );
-                        showShortcutToast(
-                          nextVal
-                            ? 'Fibonacci çizgileri sola uzatıldı'
-                            : 'Fibonacci sola uzatma kapatıldı'
-                        );
-                      }}
-                      title="Fibonacci çizgilerini sola doğru uzat"
-                      aria-label="Çizgileri sola uzat"
-                      aria-pressed={Boolean(selectedDrawing.extendLeft)}
-                      className={`w-6 h-6 rounded flex items-center justify-center transition-colors cursor-pointer ${
-                        selectedDrawing.extendLeft
-                          ? 'bg-[#2962ff] text-white'
-                          : 'text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
-                      }`}
-                    >
-                      <ArrowLeftToLine className="w-3.5 h-3.5" />
-                    </button>
-                  </>
-                )}
-
-                {(selectedDrawing.type === DrawingToolType.LONG_POSITION ||
-                  selectedDrawing.type === DrawingToolType.SHORT_POSITION) && (
-                  <>
-                    <div className="h-4 w-px bg-[#2a2e39]" />
-                    <div className="flex items-center gap-0.5">
-                      {RR_RATIO_PRESETS.filter((r) => r !== 1.5).map((ratio) => {
-                        const risk = Math.abs(
-                          selectedDrawing.entryPrice - selectedDrawing.stopPrice
-                        );
-                        const reward = Math.abs(
-                          selectedDrawing.targetPrice - selectedDrawing.entryPrice
-                        );
-                        const currentRR = risk > 0.0001 ? reward / risk : 0;
-                        const isActiveRatio = Math.abs(currentRR - ratio) < 0.04;
-                        return (
-                          <button
-                            key={ratio}
-                            type="button"
-                            onClick={() => handleApplyPositionRatio(selectedDrawing.id, ratio)}
-                            title={`Hedefi 1:${ratio} Risk/Ödül oranına ayarla`}
-                            className={`h-6 px-1.5 rounded text-[11px] font-mono transition-colors whitespace-nowrap cursor-pointer ${
-                              isActiveRatio
-                                ? 'bg-[#2962ff] text-white font-semibold'
-                                : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
-                            }`}
-                          >
-                            1:{ratio}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleFlipPositionDirection(selectedDrawing.id)}
-                      title="Pozisyon yönünü ters çevir (Long ↔ Short)"
-                      aria-label="Long ve Short yönünü ters çevir"
-                      className="h-6 px-1.5 rounded text-[11px] flex items-center gap-1 text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors whitespace-nowrap cursor-pointer"
-                    >
-                      <ArrowUpDown className="w-3 h-3" />
-                      <span>
-                        {selectedDrawing.type === DrawingToolType.LONG_POSITION
-                          ? 'Short Yap'
-                          : 'Long Yap'}
-                      </span>
-                    </button>
-                  </>
-                )}
-
-                <div className="h-4 w-px bg-[#2a2e39]" />
-
-                <div className="flex items-center gap-0.5">
-                  {STROKE_WIDTHS.map((w) => (
-                    <button
-                      key={w}
-                      type="button"
-                      onClick={() => updateSelectedDrawing({ lineWidth: w })}
-                      title={`Kalınlık ${w}px`}
-                      className={`w-6 h-6 rounded text-[11px] font-mono flex items-center justify-center transition-colors cursor-pointer ${
-                        selectedDrawing.lineWidth === w
-                          ? 'bg-[#2962ff] text-white'
-                          : 'text-[#b2b5be] hover:bg-[#2a2e39]'
-                      }`}
-                    >
-                      {w}
-                    </button>
-                  ))}
+                {/* Sabit Sağ Aksiyonlar: Ayarlar · Sil · Seçimi Kaldır (Her Ekran Genişliğinde Erişilebilir) */}
+                <div className="flex items-center gap-1 pl-1.5 border-l border-[#2a2e39] shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickTextEditor(null);
+                      setTextModalDrawingId(selectedDrawing.id);
+                    }}
+                    title={
+                      selectedDrawing.type === DrawingToolType.FIBONACCI
+                        ? 'Fibonacci uzatma, seviye ve metin ayarları (Çift tık)'
+                        : selectedDrawing.type === DrawingToolType.LONG_POSITION ||
+                            selectedDrawing.type === DrawingToolType.SHORT_POSITION
+                          ? 'R:R, Giriş/TP/SL ve Pozisyon Büyüklüğü hesaplayıcısı (Çift tık)'
+                          : 'Metin ayarları, hizalama, boyut ve kalın/italik (Çift tık)'
+                    }
+                    aria-label={
+                      selectedDrawing.type === DrawingToolType.FIBONACCI
+                        ? 'Fibonacci ayarları'
+                        : selectedDrawing.type === DrawingToolType.LONG_POSITION ||
+                            selectedDrawing.type === DrawingToolType.SHORT_POSITION
+                          ? 'R:R ve Pozisyon ayarları'
+                          : 'Metin ayarları'
+                    }
+                    className="w-8 h-8 md:w-6 md:h-6 rounded-lg md:rounded flex items-center justify-center text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors cursor-pointer"
+                  >
+                    <Settings2 className="w-4 h-4 md:w-3.5 md:h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteDrawingById(selectedDrawing.id)}
+                    title="Çizimi sil (Delete)"
+                    aria-label="Çizimi sil"
+                    className="w-8 h-8 md:w-6 md:h-6 rounded-lg md:rounded flex items-center justify-center text-[#ef5350] hover:bg-[#ef5350]/20 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4 md:w-3.5 md:h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDrawingId(null)}
+                    title="Seçimi kaldır"
+                    aria-label="Seçimi kaldır"
+                    className="md:hidden w-8 h-8 rounded-lg flex items-center justify-center text-[#787b86] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
-
-                <div className="h-4 w-px bg-[#2a2e39]" />
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateSelectedDrawing({
-                      lineStyle:
-                        selectedDrawing.lineStyle === LineStyle.SOLID
-                          ? LineStyle.DASHED
-                          : LineStyle.SOLID,
-                    })
-                  }
-                  title="Çizgi stili (Düz / Kesikli)"
-                  className="h-6 px-2 rounded text-[11px] text-[#d1d4dc] hover:bg-[#2a2e39] transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  {selectedDrawing.lineStyle === LineStyle.SOLID ? 'Düz' : 'Kesikli'}
-                </button>
-
-                <div className="h-4 w-px bg-[#2a2e39]" />
-
-                <button
-                  type="button"
-                  onClick={() => cloneDrawingById(selectedDrawing.id)}
-                  title="Çizimi klonla (veya Ctrl+Sürükle)"
-                  className="w-6 h-6 rounded flex items-center justify-center text-[#d1d4dc] hover:bg-[#2a2e39] cursor-pointer"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => deleteDrawingById(selectedDrawing.id)}
-                  title="Çizimi sil (Delete)"
-                  className="w-6 h-6 rounded flex items-center justify-center text-[#ef5350] hover:bg-[#ef5350]/20 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
               </div>
             )}
 
@@ -6698,7 +6726,8 @@ export default function App() {
               <div
                 ref={contextMenuRef}
                 onMouseDown={(e) => e.stopPropagation()}
-                className="absolute w-56 bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl py-1 text-xs z-40"
+                onTouchStart={(e) => e.stopPropagation()}
+                className="absolute w-56 max-w-[calc(100%-16px)] bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl py-1 text-xs z-40"
                 style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
               >
                 {contextMenu.targetDrawingId ? (
@@ -6944,8 +6973,16 @@ export default function App() {
             {quickTextEditor && (
               <div
                 onMouseDown={(e) => e.stopPropagation()}
-                className="absolute bg-[#1e222d] border border-[#2962ff] rounded-md shadow-2xl p-1.5 flex items-center gap-1.5 z-30"
-                style={{ left: `${quickTextEditor.screenX}px`, top: `${quickTextEditor.screenY}px` }}
+                onTouchStart={(e) => e.stopPropagation()}
+                className="absolute bg-[#1e222d] border border-[#2962ff] rounded-xl md:rounded-md shadow-2xl p-2 md:p-1.5 flex items-center gap-1.5 z-30"
+                style={
+                  isMobileViewport
+                    ? { left: '8px', right: '8px', top: '8px' }
+                    : {
+                        left: `${Math.max(8, Math.min(Math.max(8, layout.mainPane.width - 310), quickTextEditor.screenX))}px`,
+                        top: `${Math.max(8, quickTextEditor.screenY)}px`,
+                      }
+                }
               >
                 <input
                   ref={quickTextInputRef}
@@ -6965,12 +7002,12 @@ export default function App() {
                     }
                   }}
                   placeholder="Metin ekle..."
-                  className="w-44 bg-[#131722] border border-[#2a2e39] rounded px-2 py-1 text-xs text-[#f0f3fa] placeholder-[#787b86] outline-none focus:border-[#2962ff]"
+                  className="flex-1 min-w-0 md:w-44 md:flex-none bg-[#131722] border border-[#2a2e39] rounded-lg md:rounded px-2.5 md:px-2 py-1.5 md:py-1 text-base md:text-xs text-[#f0f3fa] placeholder-[#787b86] outline-none focus:border-[#2962ff]"
                 />
                 <button
                   type="button"
                   onClick={commitQuickTextEditor}
-                  className="px-2 py-1 rounded bg-[#2962ff] hover:bg-[#1e53e5] text-white text-xs font-medium cursor-pointer"
+                  className="h-9 md:h-auto px-3 md:px-2 py-1 rounded-lg md:rounded bg-[#2962ff] hover:bg-[#1e53e5] text-white text-xs font-medium cursor-pointer shrink-0"
                 >
                   Tamam
                 </button>
@@ -6983,9 +7020,9 @@ export default function App() {
                   }}
                   title="Detaylı metin ve hizalama ayarları"
                   aria-label="Detaylı ayarlar"
-                  className="p-1 rounded text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer"
+                  className="w-9 h-9 md:w-auto md:h-auto p-1 rounded-lg md:rounded flex items-center justify-center text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa] cursor-pointer shrink-0"
                 >
-                  <Settings2 className="w-3.5 h-3.5" />
+                  <Settings2 className="w-4 h-4 md:w-3.5 md:h-3.5" />
                 </button>
                 <button
                   type="button"
@@ -6993,10 +7030,10 @@ export default function App() {
                     setQuickTextEditor(null);
                     canvasRef.current?.focus({ preventScroll: true });
                   }}
-                  className="p-1 rounded text-[#787b86] hover:text-[#f0f3fa] cursor-pointer"
+                  className="w-9 h-9 md:w-auto md:h-auto p-1 rounded-lg md:rounded flex items-center justify-center text-[#787b86] hover:text-[#f0f3fa] cursor-pointer shrink-0"
                   aria-label="İptal"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-4 h-4 md:w-3.5 md:h-3.5" />
                 </button>
               </div>
             )}
@@ -7005,8 +7042,16 @@ export default function App() {
             {textEditor && (
               <div
                 onMouseDown={(e) => e.stopPropagation()}
-                className="absolute bg-[#1e222d] border border-[#2962ff] rounded-md shadow-2xl p-2 flex items-center gap-1.5 z-30"
-                style={{ left: `${textEditor.screenX}px`, top: `${textEditor.screenY}px` }}
+                onTouchStart={(e) => e.stopPropagation()}
+                className="absolute bg-[#1e222d] border border-[#2962ff] rounded-xl md:rounded-md shadow-2xl p-2 flex items-center gap-1.5 z-30"
+                style={
+                  isMobileViewport
+                    ? { left: '8px', right: '8px', top: '8px' }
+                    : {
+                        left: `${Math.max(8, Math.min(Math.max(8, layout.mainPane.width - 290), textEditor.screenX))}px`,
+                        top: `${Math.max(8, textEditor.screenY)}px`,
+                      }
+                }
               >
                 <input
                   ref={textInputRef}
@@ -7025,22 +7070,22 @@ export default function App() {
                     }
                   }}
                   placeholder="Grafik notu yazın..."
-                  className="w-44 bg-[#131722] border border-[#2a2e39] rounded px-2 py-1 text-xs text-[#f0f3fa] placeholder-[#787b86] outline-none focus:border-[#2962ff]"
+                  className="flex-1 min-w-0 md:w-44 md:flex-none bg-[#131722] border border-[#2a2e39] rounded-lg md:rounded px-2.5 md:px-2 py-1.5 md:py-1 text-base md:text-xs text-[#f0f3fa] placeholder-[#787b86] outline-none focus:border-[#2962ff]"
                 />
                 <button
                   type="button"
                   onClick={commitTextEditor}
-                  className="px-2 py-1 rounded bg-[#2962ff] hover:bg-[#1e53e5] text-white text-xs font-medium cursor-pointer"
+                  className="h-9 md:h-auto px-3 md:px-2 py-1 rounded-lg md:rounded bg-[#2962ff] hover:bg-[#1e53e5] text-white text-xs font-medium cursor-pointer shrink-0"
                 >
                   Kaydet
                 </button>
                 <button
                   type="button"
                   onClick={() => setTextEditor(null)}
-                  className="p-1 rounded text-[#787b86] hover:text-[#f0f3fa] cursor-pointer"
+                  className="w-9 h-9 md:w-auto md:h-auto p-1 rounded-lg md:rounded flex items-center justify-center text-[#787b86] hover:text-[#f0f3fa] cursor-pointer shrink-0"
                   aria-label="İptal"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-4 h-4 md:w-3.5 md:h-3.5" />
                 </button>
               </div>
             )}
@@ -7066,9 +7111,9 @@ export default function App() {
               />
             )}
 
-            {/* ÇİZİM ARACI AKTİFKEN ALT REHBER BİLGİSİ */}
+            {/* ÇİZİM ARACI AKTİFKEN ALT REHBER BİLGİSİ (Sadece Masaüstü; Mobilde Bitir Şeridi Kullanılır) */}
             {activeStepHint && (
-              <div className="absolute bottom-9 left-3 bg-[#1e222d]/95 border border-[#2a2e39] rounded px-2.5 py-1 text-[11px] text-[#d1d4dc] pointer-events-none z-10">
+              <div className="hidden md:block absolute bottom-9 left-3 bg-[#1e222d]/95 border border-[#2a2e39] rounded px-2.5 py-1 text-[11px] text-[#d1d4dc] pointer-events-none z-10">
                 {activeStepHint}
               </div>
             )}
@@ -7091,7 +7136,7 @@ export default function App() {
 
             {/* ANLIK KISAYOL GERİ BİLDİRİM BİLGİSİ */}
             {shortcutToast && (
-              <div className="absolute bottom-9 right-24 bg-[#2962ff] text-white rounded px-3 py-1 text-xs font-medium shadow-lg pointer-events-none z-20">
+              <div className="absolute bottom-14 md:bottom-9 right-3 md:right-24 max-w-[calc(100%-24px)] bg-[#2962ff] text-white rounded-lg md:rounded px-3 py-1.5 md:py-1 text-xs font-medium shadow-lg pointer-events-none z-20 truncate">
                 {shortcutToast}
               </div>
             )}
@@ -7842,7 +7887,8 @@ function ChartIndicatorLegendRow({
   return (
     <div
       onMouseDown={(e) => e.stopPropagation()}
-      className={`pointer-events-auto inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-[#131722]/75 hover:bg-[#1e222d]/95 border border-transparent hover:border-[#2a2e39] text-[11px] leading-tight transition-colors ${
+      onTouchStart={(e) => e.stopPropagation()}
+      className={`pointer-events-auto inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-[#131722]/75 hover:bg-[#1e222d]/95 border border-transparent hover:border-[#2a2e39] text-[11px] leading-tight transition-colors max-w-full overflow-hidden ${
         indicator.visible ? '' : 'opacity-55'
       }`}
     >

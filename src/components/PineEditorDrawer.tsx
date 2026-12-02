@@ -437,9 +437,9 @@ export const PineEditorDrawer: React.FC<PineEditorDrawerProps> = ({
     <section
       style={{ height: `${height}px` }}
       aria-label="Pine Script v5 Editörü"
-      className="shrink-0 bg-[#131722] border-t border-[#2a2e39] flex flex-col relative z-25 select-none"
+      className="shrink-0 max-h-[56dvh] md:max-h-none bg-[#131722] border-t border-[#2a2e39] flex flex-col relative z-25 select-none"
     >
-      {/* SÜRÜKLENEBİLİR ÜST BOYUTLANDIRMA TUTAMACI */}
+      {/* SÜRÜKLENEBİLİR ÜST BOYUTLANDIRMA TUTAMACI (Sadece Masaüstü) */}
       <div
         role="separator"
         aria-orientation="horizontal"
@@ -449,7 +449,7 @@ export const PineEditorDrawer: React.FC<PineEditorDrawerProps> = ({
           onResizeHeight(isExpanded ? DEFAULT_DRAWER_HEIGHT : EXPANDED_DRAWER_HEIGHT)
         }
         title="Yüksekliği sürükleyerek ayarla (Çift tık: Genişlet / Daralt)"
-        className="group absolute -top-1 left-0 right-0 h-2.5 cursor-row-resize z-30 flex items-center"
+        className="hidden md:flex group absolute -top-1 left-0 right-0 h-2.5 cursor-row-resize z-30 items-center"
       >
         <div
           className={`w-full h-[2px] transition-colors ${
@@ -458,11 +458,11 @@ export const PineEditorDrawer: React.FC<PineEditorDrawerProps> = ({
         />
       </div>
 
-      {/* ÜST ARAÇ ÇUBUĞU */}
-      <div className="h-9 shrink-0 bg-[#1e222d] border-b border-[#2a2e39] px-2.5 flex items-center justify-between gap-2">
+      {/* ÜST ARAÇ ÇUBUĞU (Mobilde taşmadan sarar, masaüstünde tek satır kalır) */}
+      <div className="min-h-10 md:h-9 shrink-0 bg-[#1e222d] border-b border-[#2a2e39] px-2 md:px-2.5 py-1.5 md:py-0 flex flex-wrap md:flex-nowrap items-center justify-between gap-1.5 md:gap-2">
         {/* Sol: Pine Başlık + Komut Dosyası Seçici + Şablonlar */}
         <div className="flex items-center gap-1.5 min-w-0">
-          <div className="flex items-center gap-1.5 pr-1.5 border-r border-[#2a2e39] shrink-0">
+          <div className="hidden sm:flex items-center gap-1.5 pr-1.5 border-r border-[#2a2e39] shrink-0">
             <Code2 className="w-3.5 h-3.5 text-[#2962ff]" />
             <span className="text-xs font-semibold text-[#f0f3fa] tracking-tight">
               Pine Editör
@@ -480,7 +480,7 @@ export const PineEditorDrawer: React.FC<PineEditorDrawerProps> = ({
                 setScriptMenuOpen((prev) => !prev);
                 setTemplatesOpen(false);
               }}
-              className="flex items-center gap-1.5 h-7 px-2 rounded bg-[#131722] border border-[#2a2e39] hover:border-[#434651] text-xs text-[#f0f3fa] max-w-[220px] cursor-pointer"
+              className="flex items-center gap-1.5 h-8 md:h-7 px-2 rounded bg-[#131722] border border-[#2a2e39] hover:border-[#434651] text-xs text-[#f0f3fa] max-w-[145px] sm:max-w-[220px] cursor-pointer"
               title="Kayıtlı Pine Script komut dosyaları"
             >
               <span
@@ -500,7 +500,7 @@ export const PineEditorDrawer: React.FC<PineEditorDrawerProps> = ({
             </button>
 
             {scriptMenuOpen && (
-              <div className="absolute left-0 top-8 w-72 bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl py-1 z-50">
+              <div className="absolute left-0 top-9 md:top-8 w-72 max-w-[calc(100vw-24px)] bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl py-1 z-50">
                 <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#787b86] border-b border-[#2a2e39]">
                   Komut Dosyalarım ({scripts.length})
                 </div>
@@ -582,16 +582,16 @@ export const PineEditorDrawer: React.FC<PineEditorDrawerProps> = ({
                 setTemplatesOpen((prev) => !prev);
                 setScriptMenuOpen(false);
               }}
-              className="flex items-center gap-1 h-7 px-2 rounded text-xs text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors cursor-pointer"
+              className="flex items-center gap-1 h-8 md:h-7 px-2 rounded text-xs text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors cursor-pointer"
               title="Hazır Pine Script v5 şablonları"
             >
               <Sparkles className="w-3.5 h-3.5 text-[#f59e0b]" />
-              <span>Şablonlar</span>
+              <span className="hidden min-[380px]:inline">Şablonlar</span>
               <ChevronDown className="w-3 h-3 text-[#787b86]" />
             </button>
 
             {templatesOpen && (
-              <div className="absolute left-0 top-8 w-80 bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl py-1 z-50">
+              <div className="absolute left-0 top-9 md:top-8 w-80 max-w-[calc(100vw-24px)] bg-[#1e222d] border border-[#2a2e39] rounded-md shadow-2xl py-1 z-50">
                 <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#787b86] border-b border-[#2a2e39] flex items-center justify-between">
                   <span>Hazır BIST Pine v5/v6 Şablonları</span>
                   <FilePlus2 className="w-3 h-3 text-[#2962ff]" />
@@ -631,12 +631,13 @@ export const PineEditorDrawer: React.FC<PineEditorDrawerProps> = ({
         </div>
 
         {/* Sağ: Kaydet, Grafiğe Ekle/Güncelle, Referans, Büyüt, Kapat */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 md:gap-1.5 shrink-0 ml-auto">
           <button
             type="button"
             onClick={onSaveScript}
-            className="flex items-center gap-1 h-7 px-2 rounded text-xs text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors cursor-pointer"
+            className="flex items-center gap-1 h-8 md:h-7 px-2 rounded text-xs text-[#d1d4dc] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors cursor-pointer"
             title={`Komut dosyasını kaydet (${isMacPlatform ? '⌘S' : 'Ctrl+S'})`}
+            aria-label="Kaydet"
           >
             <Save className="w-3.5 h-3.5 text-[#787b86]" />
             <span className="hidden sm:inline">Kaydet</span>
@@ -646,7 +647,7 @@ export const PineEditorDrawer: React.FC<PineEditorDrawerProps> = ({
             <button
               type="button"
               onClick={() => onRemoveFromChart(activeScript.id)}
-              className="flex items-center gap-1 h-7 px-2 rounded text-xs text-[#ef5350] bg-[#ef5350]/10 hover:bg-[#ef5350]/20 border border-[#ef5350]/30 transition-colors cursor-pointer"
+              className="flex items-center gap-1 h-8 md:h-7 px-2 rounded text-xs text-[#ef5350] bg-[#ef5350]/10 hover:bg-[#ef5350]/20 border border-[#ef5350]/30 transition-colors cursor-pointer"
               title="Bu Pine Script göstergesini grafikten kaldır"
             >
               <span>Kaldır</span>
@@ -656,27 +657,33 @@ export const PineEditorDrawer: React.FC<PineEditorDrawerProps> = ({
           <button
             type="button"
             onClick={onApplyToChart}
-            className="flex items-center gap-1.5 h-7 px-3 rounded bg-[#2962ff] hover:bg-[#1e53e5] text-white text-xs font-semibold transition-colors shadow-sm cursor-pointer"
+            className="flex items-center gap-1.5 h-8 md:h-7 px-2.5 md:px-3 rounded bg-[#2962ff] hover:bg-[#1e53e5] text-white text-xs font-semibold transition-colors shadow-sm cursor-pointer whitespace-nowrap"
             title={`Derle ve grafiğe uygula (${cmdHint})`}
           >
             <Play className="w-3 h-3 fill-current" />
-            <span>{activeScript?.enabled ? 'Grafiği Güncelle' : 'Grafiğe Ekle'}</span>
+            <span>
+              <span className="sm:hidden">{activeScript?.enabled ? 'Güncelle' : 'Uygula'}</span>
+              <span className="hidden sm:inline">
+                {activeScript?.enabled ? 'Grafiği Güncelle' : 'Grafiğe Ekle'}
+              </span>
+            </span>
             <span className="hidden md:inline font-mono text-[10px] opacity-80 ml-0.5">
               {cmdHint}
             </span>
           </button>
 
-          <div className="h-4 w-px bg-[#2a2e39] mx-0.5" />
+          <div className="hidden sm:block h-4 w-px bg-[#2a2e39] mx-0.5" />
 
           <button
             type="button"
             onClick={() => setReferenceOpen((prev) => !prev)}
-            className={`flex items-center gap-1 h-7 px-2 rounded text-xs transition-colors cursor-pointer ${
+            className={`flex items-center gap-1 h-8 md:h-7 px-2 rounded text-xs transition-colors cursor-pointer ${
               referenceOpen
                 ? 'bg-[#2962ff]/20 text-[#60a5fa]'
                 : 'text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa]'
             }`}
             title="Pine Script v5 hızlı fonksiyon referansı"
+            aria-label="Referans"
           >
             <BookOpen className="w-3.5 h-3.5" />
             <span className="hidden lg:inline">Referans</span>
@@ -687,7 +694,7 @@ export const PineEditorDrawer: React.FC<PineEditorDrawerProps> = ({
             onClick={() =>
               onResizeHeight(isExpanded ? DEFAULT_DRAWER_HEIGHT : EXPANDED_DRAWER_HEIGHT)
             }
-            className="w-7 h-7 rounded flex items-center justify-center text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors cursor-pointer"
+            className="hidden md:flex w-7 h-7 rounded items-center justify-center text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors cursor-pointer"
             title={isExpanded ? 'Editörü daralt' : 'Editörü genişlet'}
             aria-label={isExpanded ? 'Editörü daralt' : 'Editörü genişlet'}
           >
@@ -697,17 +704,17 @@ export const PineEditorDrawer: React.FC<PineEditorDrawerProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="w-7 h-7 rounded flex items-center justify-center text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors cursor-pointer"
+            className="w-8 h-8 md:w-7 md:h-7 rounded flex items-center justify-center text-[#b2b5be] hover:bg-[#2a2e39] hover:text-[#f0f3fa] transition-colors cursor-pointer"
             title="Pine Editörü kapat"
             aria-label="Pine Editörü kapat"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4 md:w-3.5 md:h-3.5" />
           </button>
         </div>
       </div>
 
       {/* ORTA KOD EDİTÖRÜ + OPSİYONEL REFERANS PANELİ */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+      <div className="relative flex-1 min-h-0 flex overflow-hidden">
         {/* Satır Numaraları Sütunu */}
         <div
           ref={gutterRef}
@@ -769,12 +776,22 @@ export const PineEditorDrawer: React.FC<PineEditorDrawerProps> = ({
           />
         </div>
 
-        {/* Opsiyonel Hızlı Sözdizimi Referans Yan Paneli */}
+        {/* Opsiyonel Hızlı Sözdizimi Referans Yan Paneli (Mobilde üst katman olarak açılır) */}
         {referenceOpen && (
-          <aside className="w-72 shrink-0 bg-[#181c27] border-l border-[#2a2e39] overflow-y-auto p-2.5 text-xs">
+          <aside className="absolute inset-0 md:static md:w-72 shrink-0 bg-[#181c27] border-l border-[#2a2e39] overflow-y-auto p-2.5 text-xs z-20">
             <div className="flex items-center justify-between pb-1.5 mb-2 border-b border-[#2a2e39]">
               <span className="font-semibold text-[#f0f3fa]">Pine v5/v6 Referans</span>
-              <span className="text-[10px] text-[#787b86]">Tıkla → Ekle</span>
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] text-[#787b86]">Tıkla → Ekle</span>
+                <button
+                  type="button"
+                  onClick={() => setReferenceOpen(false)}
+                  aria-label="Referansı kapat"
+                  className="md:hidden w-7 h-7 rounded flex items-center justify-center text-[#b2b5be] hover:bg-[#2a2e39] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
             <div className="flex flex-col gap-3">
               {PINE_SYNTAX_REFERENCE.map((section) => (

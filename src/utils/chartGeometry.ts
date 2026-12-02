@@ -1120,9 +1120,15 @@ export function hitTestDrawings(
   viewport: ViewportState,
   layout: ChartLayout,
   minPrice: number,
-  maxPrice: number
+  maxPrice: number,
+  hitTolerancePx?: number
 ): HitTestResult | null {
-  const tol = CHART_LIMITS.HIT_TOLERANCE_PX;
+  // Mimar Notu: Dokunmatik ekranlarda parmak ucu toleransını büyütmek için
+  // isteğe bağlı hitTolerancePx desteği sağlanır; masaüstü varsayılanı korunur.
+  const tol =
+    typeof hitTolerancePx === 'number' && Number.isFinite(hitTolerancePx) && hitTolerancePx > 0
+      ? hitTolerancePx
+      : CHART_LIMITS.HIT_TOLERANCE_PX;
   const toX = (idx: number) => indexToX(idx, candleCount, viewport, layout.mainPane.width);
   const toY = (p: number) =>
     priceToY(p, minPrice, maxPrice, layout.mainPane, viewport.logScale);
@@ -1139,7 +1145,7 @@ export function hitTestDrawings(
         maxPrice
       );
       for (const h of handles) {
-        if (Math.hypot(px - h.x, py - h.y) <= tol + 3) {
+        if (Math.hypot(px - h.x, py - h.y) <= tol + 4) {
           return { drawingId: selected.id, handle: h.id };
         }
       }
@@ -1151,7 +1157,7 @@ export function hitTestDrawings(
 
     const handles = getDrawingHandles(d, candleCount, viewport, layout, minPrice, maxPrice);
     for (const h of handles) {
-      if (Math.hypot(px - h.x, py - h.y) <= tol + 2) {
+      if (Math.hypot(px - h.x, py - h.y) <= tol + 3) {
         return { drawingId: d.id, handle: h.id };
       }
     }
