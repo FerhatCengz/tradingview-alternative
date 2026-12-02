@@ -46,7 +46,6 @@ import {
   Save,
   Search,
   Settings2,
-  Smartphone,
   Square,
   Trash2,
   TrendingUp,
@@ -5671,22 +5670,8 @@ export default function App() {
           </div>
         </div>
 
-        {/* Sağ Grup: Veri Durumu · Yenile · Uygulama Yükle · Kısayollar · Çoklu Düzen · İzleme Listesi */}
+        {/* Sağ Grup: Veri Durumu · Yenile · Kısayollar · Çoklu Düzen · İzleme Listesi */}
         <div className="flex items-center gap-1 shrink-0">
-          {/* Mobil PWA Ana Ekrana Ekle Kısayolu (Standalone kurulu değilse görünür) */}
-          {!pwaInstall.isInstalled && (
-            <button
-              type="button"
-              onClick={handleOpenInstallFlow}
-              title="Ana Ekrana Ekle (Mobil Uygulama Modu)"
-              aria-label="Ana Ekrana Ekle"
-              className="md:hidden h-9 px-2.5 rounded-lg bg-[#2962ff]/15 border border-[#2962ff]/45 text-[#60a5fa] text-xs font-semibold flex items-center gap-1 cursor-pointer"
-            >
-              <Smartphone className="w-3.5 h-3.5 shrink-0" />
-              <span>Kur</span>
-            </button>
-          )}
-
           <div
             className="hidden sm:flex items-center gap-1 text-xs whitespace-nowrap px-1"
             title={
